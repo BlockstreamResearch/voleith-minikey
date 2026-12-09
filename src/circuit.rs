@@ -170,7 +170,7 @@ pub fn minikey_relation<C: Core>(ctx: &mut Ctx<C>, minikey: &[u8], len: usize, s
     for (j, &byte) in bytes.iter().enumerate() {
         for bit in (0..8).rev() {
             if j < len {
-                let v = minikey.get(j).map_or(false, |m| (m >> bit) & 1 == 1);
+                let v = minikey.get(j).is_some_and(|m| (m >> bit) & 1 == 1);
                 block.push(Bit::V(ctx.core.input(v)));
             } else {
                 block.push(Bit::C((byte >> bit) & 1 == 1));
@@ -235,8 +235,8 @@ pub fn minikey_relation<C: Core>(ctx: &mut Ctx<C>, minikey: &[u8], len: usize, s
         let new_e = match known_e(tt) {
             Some(v) => {
                 let s = ctx.add(&d, &t1, false);
-                for i in 0..32 {
-                    ctx.assert_eq_const(&s[i], (v >> i) & 1 == 1);
+                for (i, b) in s.iter().enumerate() {
+                    ctx.assert_eq_const(b, (v >> i) & 1 == 1);
                 }
                 ctx.word_const(v)
             }
@@ -245,8 +245,8 @@ pub fn minikey_relation<C: Core>(ctx: &mut Ctx<C>, minikey: &[u8], len: usize, s
         let new_a = match known_a(tt) {
             Some(v) => {
                 let s = ctx.add(&t1, &t2, false);
-                for i in 0..32 {
-                    ctx.assert_eq_const(&s[i], (v >> i) & 1 == 1);
+                for (i, b) in s.iter().enumerate() {
+                    ctx.assert_eq_const(b, (v >> i) & 1 == 1);
                 }
                 ctx.word_const(v)
             }

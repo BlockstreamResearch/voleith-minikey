@@ -86,12 +86,15 @@ fn mul_impl(a: u128, b: u128) -> u128 {
 
 impl Add for F {
     type Output = F;
+    // Addition in GF(2^128) is XOR.
+    #[allow(clippy::suspicious_arithmetic_impl)]
     #[inline(always)]
     fn add(self, o: F) -> F {
         F(self.0 ^ o.0)
     }
 }
 impl AddAssign for F {
+    #[allow(clippy::suspicious_op_assign_impl)]
     #[inline(always)]
     fn add_assign(&mut self, o: F) {
         self.0 ^= o.0

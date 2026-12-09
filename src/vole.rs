@@ -250,14 +250,14 @@ mod tests {
     #[test]
     fn transpose_is_correct() {
         let mut a = [0u64; 64];
-        for i in 0..64 {
-            a[i] = (i as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (i as u64) << 7;
+        for (i, x) in a.iter_mut().enumerate() {
+            *x = (i as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (i as u64) << 7;
         }
         let orig = a;
         transpose64(&mut a);
-        for i in 0..64 {
-            for j in 0..64 {
-                assert_eq!((a[i] >> j) & 1, (orig[j] >> i) & 1);
+        for (i, row) in a.iter().enumerate() {
+            for (j, o) in orig.iter().enumerate() {
+                assert_eq!((row >> j) & 1, (o >> i) & 1);
             }
         }
     }
