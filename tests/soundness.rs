@@ -149,17 +149,21 @@ fn tampered_proofs_are_rejected() {
     let msg = [7u8; 32];
     let (st, pf) = prove(&p, WIKI, &msg).unwrap();
     let tamper: Vec<(&str, Box<dyn Fn(&mut Proof)>)> = vec![
-        ("salt", Box::new(|q| q.salt[0] ^= 1)),
-        ("leaf commitment hash", Box::new(|q| q.h_com[5] ^= 1)),
+        ("IV", Box::new(|q| q.iv_pre[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
-        ("VOLE check u", Box::new(|q| q.u_tilde[1] ^= 1)),
-        ("VOLE check V", Box::new(|q| q.h_v[0] ^= 1)),
+        ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
+        ("VOLE check u, last 16 bits", Box::new(|q| q.u_tilde[1] ^= 1)),
+        ("VOLE check u, out of range", Box::new(|q| q.u_tilde[1] ^= 1 << 16)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
         ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
-        ("co-path seed", Box::new(|q| q.paths[4][2][0] ^= 1)),
+        ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
+        ("Delta, grinding bits", Box::new(|q| q.delta ^= 1 << 127)),
+        ("grinding counter", Box::new(|q| q.ctr ^= 1)),
+        ("opening seed", Box::new(|q| q.nodes[4][2] ^= 1)),
+        ("opening padding", Box::new(|q| q.nodes[109][0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
         ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
-        ("missing co-path seed", Box::new(|q| { q.paths[0].pop(); })),
+        ("missing opening seed", Box::new(|q| { q.nodes.pop(); })),
     ];
     for (what, f) in tamper {
         let mut q = pf.clone();
@@ -193,9 +197,33 @@ fn parameter_selection() {
     }
     assert_eq!(Params::with_tau(5), None);
     assert_eq!(Params::FAST.max_tree_depth(), 8);
-    assert_eq!(Params::SMALL.max_tree_depth(), 12);
+    assert_eq!(Params::SMALL.max_tree_depth(), 11);
     // Invalid parameters never verify.
     let (st, pf) = prove(&Params::FAST, WIKI, &[0; 32]).unwrap();
     assert!(!verify(&Params { dmax: 7, ..Params::FAST }, &st, &pf));
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
+    assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
+    assert!(!Params { tau: 121, w_grind: 8, ..Params::FAST }.is_valid());
+}
+
+/// Grinding.
+#[test]
+fn grinding() {
+    let msg = [5u8; 32];
+    for w in [0, 8, 12] {
+        let p = Params { w_grind: w, t_open: 128 - w, ..Params::FAST };
+        let (st, pf) = prove(&p, WIKI, &msg).unwrap();
+        assert!(verify(&p, &st, &pf), "w_grind = {w}");
+        let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
+        assert!(verify(&p, &st, &back));
+    }
+}
+
+/// The last 16 bits of the VOLE check are masked by random committed bits, so they are not constant.
+#[test]
+fn vole_check_is_fully_masked() {
+    let p = Params::FAST;
+    let tails: Vec<u128> = (0..4).map(|_| prove(&p, WIKI, &[1; 32]).unwrap().1.u_tilde[1]).collect();
+    assert!(tails.iter().any(|&t| t != 0), "{tails:?}");
+    assert!(tails.windows(2).any(|w| w[0] != w[1]), "{tails:?}");
 }

@@ -1,7 +1,7 @@
 //! VOLE-in-the-head zero-knowledge proof of knowledge of a Casascius
 //! minikey with `SHA256(minikey) = sk`
 //!
-//! Pipeline: tau GGM trees -> all-but-one vector commitments -> VOLE q = v + u*Delta over
+//! Pipeline: one GGM tree -> tau all-but-one vector commitments -> VOLE q = v + u*Delta over
 //! GF(2^128) -> VOLE consistency check (universal hash) -> QuickSilver-style batched
 //! check of degree-<=dmax constraints -> open all leaves but Delta.
 //!
@@ -35,7 +35,7 @@ pub use minikey::Error;
 
 use backends::*;
 use circuit::{minikey_relation, Ctx};
-use gf::{poly_hash, F};
+use gf::{mul64, F};
 use rand::Rng;
 use rayon::prelude::*;
 use vole::*;
@@ -44,9 +44,16 @@ use vole::*;
 /// the transcript, so a proof never verifies under other parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
-    /// Number of GGM trees; 128/tau bits of Delta per tree. Time against size: the prover
-    /// expands about `tau * 2^(128/tau)` leaves, while the proof grows linearly in `tau`.
+    /// Number of committed vectors (small VOLEs); together they cover `128 - w_grind` bits of Delta. Time
+    /// against size: the prover expands about `tau * 2^((128 - w_grind)/tau)` leaves, while
+    /// the proof grows linearly in `tau`.
     pub tau: usize,
+    /// Grinding: the top `w_grind` bits of Delta must be zero.
+    /// The prover finds such a Delta with about `2^w_grind` hashes, and the vectors shrink by `w_grind` bits.
+    pub w_grind: usize,
+    /// Most seeds an opening may reveal. The prover rejects a Delta whose opening needs more.
+    /// Lower means smaller proofs and more hashing; at most `128 - w_grind`.
+    pub t_open: usize,
     /// Degree budget of the constraints (at most 6).
     pub dmax: usize,
     /// Max degree of an uncommitted carry.
@@ -54,31 +61,50 @@ pub struct Params {
 }
 
 impl Params {
-    /// Fastest of the 128-bit settings: 16 trees of 2^8 leaves (FAEST-128f-like).
-    pub const FAST: Params = Params { tau: 16, dmax: 6, carry_cap: 3 };
-    /// Smaller proofs, slower: 11 trees of 2^11-2^12 leaves (FAEST-128s-like).
-    pub const SMALL: Params = Params { tau: 11, dmax: 6, carry_cap: 3 };
-    /// Numbers of trees with a benchmarked degree-6 setting, from the fastest prover and
-    /// largest proof to the slowest prover and smallest proof. Below 8 trees the prover
+    /// Default grinding: 2^8 hashes, as in FAEST-128f.
+    pub const W_GRIND: usize = 8;
+    /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
+    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, carry_cap: 3 };
+    /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like).
+    pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, t_open: 106, dmax: 6, carry_cap: 3 };
+    /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
+    /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
     /// needs seconds and gigabytes of memory.
     pub const TAUS: [usize; 6] = [22, 16, 11, 10, 8, 6];
 
-    /// The degree-6 setting with `tau` trees (any `tau` in `6..=128`).
+    /// The degree-6 setting with `tau` vectors and the default grinding (any `tau` in `6..=120`).
+    /// `t_open` is tuned for [`Params::TAUS`]; other values of `tau` never reject an opening.
     pub const fn with_tau(tau: usize) -> Option<Params> {
-        let p = Params { tau, dmax: 6, carry_cap: 3 };
+        let t_open = match tau {
+            22 => 104,
+            16 => 110,
+            11 => 106,
+            10 => 107,
+            8 => 109,
+            6 => 111,
+            _ => 128 - Self::W_GRIND,
+        };
+        let p = Params { tau, w_grind: Self::W_GRIND, t_open, dmax: 6, carry_cap: 3 };
         if p.is_valid() { Some(p) } else { None }
     }
 
-    /// Whether the parameters are supported: `6 <= tau <= 128`, `2 <= dmax <= 6` and
-    /// `1 <= carry_cap <= dmax`. All give a 128-bit Delta.
+    /// Whether the parameters are supported: `w_grind <= 24`, `6 <= tau <= 128 - w_grind`,
+    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 6` and `1 <= carry_cap <= dmax`. All give a 128-bit Delta.
+    /// A `t_open` far below the typical opening makes proving slow.
     pub const fn is_valid(&self) -> bool {
-        self.tau >= 6 && self.tau <= 128 && self.dmax >= 2 && self.dmax <= DMAX
-            && self.carry_cap >= 1 && self.carry_cap <= self.dmax
+        self.w_grind <= 24 && self.tau >= 6 && self.tau <= 128 - self.w_grind
+            && self.t_open <= 128 - self.w_grind
+            && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
     }
 
-    /// Number of leaves of the largest GGM tree, as a power of two.
+    /// Number of leaves of the largest vector, as a power of two.
     pub fn max_tree_depth(&self) -> usize {
-        128usize.div_ceil(self.tau)
+        (128 - self.w_grind).div_ceil(self.tau)
+    }
+
+    /// The vector commitment: `128 - w_grind` bits of Delta split over `tau` vectors.
+    fn bavc(&self) -> Bavc {
+        Bavc::new(self.tau, 128 - self.w_grind)
     }
 }
 
@@ -123,22 +149,31 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
     assert!(p.dmax >= 2 && p.dmax <= DMAX);
     let m0 = l.div_ceil(128) * 128;
     let l1 = m0 + (p.dmax - 1) * 128;
-    let total = l1 + 256;
-    Layout { l, m0, l1, len: total, nw: total / 64, n_constraints }
+    let total = l1 + VOLE_CHECK_BITS;
+    Layout { l, m0, l1, len: total, nw: total.div_ceil(64), n_constraints }
 }
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
 /// [`Proof::from_bytes`] to move it around.
 #[derive(Clone, Debug)]
+///
+/// The proof carries the last challenge `delta` instead of what the verifier can recompute.
+/// The verifier rebuilds the transcript and accepts only if it leads back to `delta`.
 pub struct Proof {
-    pub salt: [u8; 32],
-    pub h_com: [u8; 32],
+    /// Per-proof randomness; the PRG's IV is a hash of it and of the statement.
+    pub iv_pre: [u8; 16],
     pub corrections: Vec<Vec<u64>>,
+    /// VOLE check of the committed string: 128 + 16 bits.
     pub u_tilde: [u128; 2],
-    pub h_v: [u8; 32],
     pub d: Vec<u64>,
+    /// QuickSilver coefficients 1 to `dmax - 1`; the verifier recomputes coefficient 0.
     pub a_tilde: Vec<F>,
-    pub paths: Vec<Vec<Seed>>,
+    /// The Delta challenge.
+    pub delta: u128,
+    /// Grinding counter
+    pub ctr: u32,
+    /// The seeds that open the vector commitment, padded with zeros to `t_open` seeds.
+    pub nodes: Vec<Seed>,
     pub hidden_coms: Vec<Com>,
     /// Bit lengths of the witness correction and of each VOLE correction.
     nbits: (usize, usize),
@@ -148,13 +183,14 @@ impl Proof {
     /// Serialized size in bytes (bit strings packed to their exact length).
     pub fn size(&self) -> usize {
         let (l, len) = self.nbits;
-        32 + 32
+        16
             + self.corrections.len() * len.div_ceil(8)
-            + 32
-            + 32
+            + VOLE_CHECK_BITS / 8
             + l.div_ceil(8)
             + 16 * self.a_tilde.len()
-            + 16 * self.paths.iter().map(|p| p.len()).sum::<usize>()
+            + 16
+            + 4
+            + 16 * self.nodes.len()
             + 32 * self.hidden_coms.len()
     }
 
@@ -166,22 +202,20 @@ impl Proof {
     pub fn to_bytes(&self) -> Vec<u8> {
         let (l, len) = self.nbits;
         let mut out = Vec::with_capacity(self.size());
-        out.extend_from_slice(&self.salt);
-        out.extend_from_slice(&self.h_com);
+        out.extend_from_slice(&self.iv_pre);
         for c in &self.corrections {
             put_bits(&mut out, c, len);
         }
         out.extend_from_slice(&self.u_tilde[0].to_le_bytes());
-        out.extend_from_slice(&self.u_tilde[1].to_le_bytes());
-        out.extend_from_slice(&self.h_v);
+        out.extend_from_slice(&(self.u_tilde[1] as u16).to_le_bytes());
         put_bits(&mut out, &self.d, l);
         for a in &self.a_tilde {
             out.extend_from_slice(&a.0.to_le_bytes());
         }
-        for path in &self.paths {
-            for s in path {
-                out.extend_from_slice(s);
-            }
+        out.extend_from_slice(&self.delta.to_le_bytes());
+        out.extend_from_slice(&self.ctr.to_le_bytes());
+        for s in &self.nodes {
+            out.extend_from_slice(s);
         }
         for c in &self.hidden_coms {
             out.extend_from_slice(c);
@@ -197,22 +231,19 @@ impl Proof {
         }
         let lay = layout(p, st.minikey_len, &st.sk);
         let mut r = Reader(bytes);
-        let salt = r.take(32)?.try_into().ok()?;
-        let h_com = r.take(32)?.try_into().ok()?;
+        let iv_pre = r.take(16)?.try_into().ok()?;
         let corrections = (1..p.tau).map(|_| r.bits(lay.len, lay.nw)).collect::<Option<Vec<_>>>()?;
-        let u_tilde = [r.u128()?, r.u128()?];
-        let h_v = r.take(32)?.try_into().ok()?;
+        let u_tilde = [r.u128()?, u16::from_le_bytes(r.take(2)?.try_into().ok()?) as u128];
         let d = r.bits(lay.l, lay.l.div_ceil(64))?;
-        let a_tilde = (0..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
-        let paths = tree_depths(p.tau)
-            .iter()
-            .map(|&k| (0..k).map(|_| r.take(16).and_then(|b| b.try_into().ok())).collect::<Option<Vec<Seed>>>())
-            .collect::<Option<Vec<_>>>()?;
+        let a_tilde = (1..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
+        let delta = r.u128()?;
+        let ctr = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+        let nodes = (0..p.t_open).map(|_| r.take(16).and_then(|b| b.try_into().ok())).collect::<Option<Vec<Seed>>>()?;
         let hidden_coms = (0..p.tau).map(|_| r.take(32).and_then(|b| b.try_into().ok())).collect::<Option<Vec<Com>>>()?;
         if !r.0.is_empty() {
             return None;
         }
-        Some(Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, paths, hidden_coms, nbits: (lay.l, lay.len) })
+        Some(Proof { iv_pre, corrections, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.len) })
     }
 }
 
@@ -255,15 +286,15 @@ impl<'a> Reader<'a> {
 
 struct Transcript(blake3::Hasher);
 impl Transcript {
-    fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], salt: &[u8; 32]) -> Self {
+    fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], iv_pre: &[u8; 16]) -> Self {
         let mut h = blake3::Hasher::new();
         h.update(b"minikey-voleith v1");
-        for x in [p.tau, p.dmax, p.carry_cap, len] {
+        for x in [p.tau, p.w_grind, p.dmax, p.carry_cap, len] {
             h.update(&(x as u64).to_le_bytes());
         }
         h.update(sk);
         h.update(msg);
-        h.update(salt);
+        h.update(iv_pre);
         Transcript(h)
     }
     fn absorb(&mut self, b: &[u8]) {
@@ -274,6 +305,25 @@ impl Transcript {
             self.0.update(&x.to_le_bytes());
         }
     }
+    /// The PRG's IV: a hash of `iv_pre` and of the statement, so that no two statements share one.
+    fn iv(&self) -> Iv {
+        let mut h = self.0.clone();
+        h.update(b"iv");
+        let mut out = [0u8; 16];
+        h.finalize_xof().fill(&mut out);
+        out
+    }
+
+    /// The Delta challenge for grinding counter `ctr`
+    fn delta(&self, ctr: u32) -> u128 {
+        let mut h = self.0.clone();
+        h.update(b"delta");
+        h.update(&ctr.to_le_bytes());
+        let mut out = [0u8; 16];
+        h.finalize_xof().fill(&mut out);
+        u128::from_le_bytes(out)
+    }
+
     fn challenge(&mut self, label: &[u8], n: usize) -> Vec<u128> {
         let mut h = self.0.clone();
         h.update(label);
@@ -288,10 +338,51 @@ fn chunks(words: &[u64], from: usize, to: usize) -> Vec<u128> {
     (from / 128..to / 128).map(|c| words[2 * c] as u128 | (words[2 * c + 1] as u128) << 64).collect()
 }
 
-fn vole_hash(words: &[u64], lay: &Layout, r: &[F; 2]) -> [u128; 2] {
-    let x = chunks(words, 0, lay.l1);
-    let m = chunks(words, lay.l1, lay.len);
-    [poly_hash(&x, r[0]).0 ^ m[0], poly_hash(&x, r[1]).0 ^ m[1]]
+/// Output length of the VOLE check: 128 + B bits with B = 16.
+const VOLE_CHECK_BITS: usize = 128 + 16;
+
+/// The key of [`vole_hash`]: r_0..r_3, s in GF(2^128) and t in GF(2^64).
+struct VoleHashKey {
+    r: [F; 4],
+    s: F,
+    t: u64,
+}
+
+impl VoleHashKey {
+    fn new(c: &[u128]) -> Self {
+        VoleHashKey { r: [F(c[0]), F(c[1]), F(c[2]), F(c[3])], s: F(c[4]), t: c[5] as u64 }
+    }
+}
+
+/// FAEST v2 VOLEHash of one column: polynomial hashes over GF(2^128) and GF(2^64) of the first `l1` bits,
+/// mixed by a 2x2 matrix, truncated to 144 bits and masked by the last 144 bits of the column.
+/// The second output word holds 16 bits. GF(2)-linear, about 2^-144-almost universal for our input length.
+fn vole_hash(words: &[u64], lay: &Layout, key: &VoleHashKey) -> [u128; 2] {
+    let mut h0 = F::ZERO;
+    for c in chunks(words, 0, lay.l1) {
+        h0 = h0 * key.s + F(c);
+    }
+    let mut h1 = 0u64;
+    for &w in &words[..lay.l1 / 64] {
+        h1 = mul64(h1, key.t) ^ w;
+    }
+    let h1 = F(h1 as u128);
+    let h2 = key.r[0] * h0 + key.r[1] * h1;
+    let h3 = key.r[2] * h0 + key.r[3] * h1;
+    let m = chunks(words, lay.l1, lay.l1 + 128)[0];
+    let m16 = (words[lay.l1 / 64 + 2] & 0xffff) as u128;
+    [h2.0 ^ m, (h3.0 & 0xffff) ^ m16]
+}
+
+/// Clears the bits of `words` from `nbits` on, so that every VOLE string is exactly as long as its encoding.
+fn clear_tail(words: &mut [u64], nbits: usize) {
+    for (i, w) in words.iter_mut().enumerate() {
+        if 64 * i >= nbits {
+            *w = 0;
+        } else if 64 * (i + 1) > nbits {
+            *w &= (1u64 << (nbits % 64)) - 1;
+        }
+    }
 }
 
 fn hash_vtilde(vt: &[[u128; 2]]) -> [u8; 32] {
@@ -325,11 +416,22 @@ fn mask_elem(rows: &[u128], at: usize) -> F {
     acc
 }
 
-fn deltas(depths: &[usize], delta: u128) -> Vec<usize> {
+/// Whether the top `w_grind` bits of `delta` are zero.
+fn ground(p: &Params, delta: u128) -> bool {
+    p.w_grind == 0 || delta >> (128 - p.w_grind) == 0
+}
+
+/// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.
+fn pad_columns(cols: &mut Vec<Vec<u64>>, nw: usize) {
+    cols.resize(128, vec![0u64; nw]);
+}
+
+/// The hidden leaf of each vector: consecutive bit fields of Delta.
+fn deltas(bavc: &Bavc, delta: u128) -> Vec<usize> {
     let mut off = 0;
-    depths
-        .iter()
-        .map(|&k| {
+    (0..bavc.tau())
+        .map(|i| {
+            let k = bavc.depth(i);
             let x = ((delta >> off) as usize) & ((1 << k) - 1);
             off += k;
             x
@@ -363,43 +465,51 @@ pub fn prove_with_witness(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 
 fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
     let len = minikey.len();
     let lay = layout_from(p, w.len(), nc);
-    let depths = tree_depths(p.tau);
+    let bavc = p.bavc();
     let mut rng = rand::rng();
-    let mut salt = [0u8; 32];
-    rng.fill_bytes(&mut salt);
-    let roots: Vec<Seed> = (0..p.tau).map(|_| { let mut s = [0u8; 16]; rng.fill_bytes(&mut s); s }).collect();
+    let mut iv_pre = [0u8; 16];
+    rng.fill_bytes(&mut iv_pre);
+    let mut root = [0u8; 16];
+    rng.fill_bytes(&mut root);
+    let mut tr = Transcript::new(p, len, sk, msg, &iv_pre);
+    let iv = tr.iv();
 
-    // 1. Trees, leaf commitments, small VOLEs.
-    let trees: Vec<(Vec<Seed>, Vec<Com>, Vec<u64>, Vec<Vec<u64>>)> = (0..p.tau)
+    // 1. One GGM tree, leaf commitments, small VOLEs.
+    let tree = bavc.expand(root, &iv);
+    let trees: Vec<(Vec<Com>, Vec<u64>, Vec<Vec<u64>>)> = (0..p.tau)
         .into_par_iter()
         .map(|i| {
-            let k = depths[i];
-            let tree = ggm_expand(roots[i], k);
-            let first = (1usize << k) - 1;
-            let leaves = &tree[first..];
-            let coms: Vec<Com> = leaves.par_iter().enumerate().map(|(x, s)| leaf_com(&salt, i, x, s)).collect();
-            let (u, cols) = convert(k, lay.nw, |x, out| expand_leaf(&leaves[x], out));
-            (tree, coms, u, cols)
+            let k = bavc.depth(i);
+            let leaves = bavc.leaves(&tree, i);
+            let coms: Vec<Com> = leaves.par_iter().enumerate().map(|(x, s)| leaf_com(&iv, i, x, s)).collect();
+            let (u, cols) = convert(k, lay.nw, |x, out| expand_leaf(&leaves[x], &iv, leaf_tweak(i), out));
+            (coms, u, cols)
         })
         .collect();
-    let coms: Vec<Vec<Com>> = trees.iter().map(|t| t.1.clone()).collect();
+    let coms: Vec<Vec<Com>> = trees.iter().map(|t| t.0.clone()).collect();
     let h_com = hash_coms(&coms);
-    let u = trees[0].2.clone();
-    let corrections: Vec<Vec<u64>> =
-        trees[1..].iter().map(|t| t.2.iter().zip(&u).map(|(a, b)| a ^ b).collect()).collect();
-    let cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.3.iter().cloned()).collect();
+    let mut u = trees[0].1.clone();
+    clear_tail(&mut u, lay.len);
+    let corrections: Vec<Vec<u64>> = trees[1..]
+        .iter()
+        .map(|t| {
+            let mut c: Vec<u64> = t.1.iter().zip(&u).map(|(a, b)| a ^ b).collect();
+            clear_tail(&mut c, lay.len);
+            c
+        })
+        .collect();
+    let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.2.iter().cloned()).collect();
+    pad_columns(&mut cols, lay.nw);
 
-    let mut tr = Transcript::new(p, len, sk, msg, &salt);
     tr.absorb(&h_com);
     for c in &corrections {
         tr.absorb_words(c);
     }
-    let r = tr.challenge(b"vole-hash", 2);
-    let r = [F(r[0]), F(r[1])];
+    let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
 
     // 2. VOLE consistency check.
-    let u_tilde = vole_hash(&u, &lay, &r);
-    let vt: Vec<[u128; 2]> = cols.par_iter().map(|c| vole_hash(c, &lay, &r)).collect();
+    let u_tilde = vole_hash(&u, &lay, &key);
+    let vt: Vec<[u128; 2]> = cols.par_iter().map(|c| vole_hash(c, &lay, &key)).collect();
     let h_v = hash_vtilde(&vt);
 
     // 3. Witness correction.
@@ -439,13 +549,19 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     for a in &a_tilde {
         tr.absorb(&a.0.to_le_bytes());
     }
-    let delta = tr.challenge(b"delta", 1)[0];
+    // Grind until Delta has w_grind zero top bits and an opening of at most t_open seeds.
+    let (ctr, delta) = (0u32..)
+        .map(|c| (c, tr.delta(c)))
+        .find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open)
+        .expect("grinding exhausted the counter");
 
     // 5. Open all leaves but Delta_i.
-    let ds = deltas(&depths, delta);
-    let paths = (0..p.tau).map(|i| ggm_open(&trees[i].0, depths[i], ds[i])).collect();
+    let ds = deltas(&bavc, delta);
+    let mut nodes = bavc.open(&tree, &ds);
+    nodes.resize(p.t_open, [0u8; 16]);
     let hidden_coms = (0..p.tau).map(|i| coms[i][ds[i]]).collect();
-    Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, paths, hidden_coms, nbits: (lay.l, lay.len) }
+    let a_tilde = a_tilde[1..].to_vec();
+    Proof { iv_pre, corrections, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.len) }
 }
 
 /// Verifies a proof of the statement under the parameters `p`.
@@ -455,46 +571,44 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     let (sk, msg, len) = (&st.sk, &st.msg, st.minikey_len);
     let lay = layout(p, len, sk);
-    let depths = tree_depths(p.tau);
-    if pf.corrections.len() != p.tau - 1 || pf.paths.len() != p.tau || pf.a_tilde.len() != p.dmax
-        || pf.hidden_coms.len() != p.tau
+    let bavc = p.bavc();
+    if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
+        || pf.hidden_coms.len() != p.tau || pf.u_tilde[1] >> 16 != 0
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
-        || pf.paths.iter().zip(&depths).any(|(pa, &k)| pa.len() != k)
     {
         return false;
     }
-    let mut tr = Transcript::new(p, len, sk, msg, &pf.salt);
-    tr.absorb(&pf.h_com);
-    for c in &pf.corrections {
-        tr.absorb_words(c);
+    let delta = pf.delta;
+    if !ground(p, delta) {
+        return false;
     }
-    let r = tr.challenge(b"vole-hash", 2);
-    let r = [F(r[0]), F(r[1])];
-    tr.absorb(&pf.u_tilde[0].to_le_bytes());
-    tr.absorb(&pf.u_tilde[1].to_le_bytes());
-    tr.absorb(&pf.h_v);
-    tr.absorb_words(&pf.d);
-    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
-    for a in &pf.a_tilde {
-        tr.absorb(&a.0.to_le_bytes());
-    }
-    let delta = tr.challenge(b"delta", 1)[0];
-    let ds = deltas(&depths, delta);
+    let ds = deltas(&bavc, delta);
 
-    // Rebuild the trees and the verifier's side of the VOLE.
+    // Rebuild the tree; the padding of the opening must be zero.
+    let n_open = bavc.open_size(&ds);
+    if n_open > p.t_open || pf.nodes[n_open..].iter().any(|s| *s != [0u8; 16]) {
+        return false;
+    }
+    let mut tr = Transcript::new(p, len, sk, msg, &pf.iv_pre);
+    let iv = tr.iv();
+    let Some(all_leaves) = bavc.reconstruct(&pf.nodes[..n_open], &ds, &iv) else {
+        return false;
+    };
+
+    // The verifier's side of the VOLE.
     let per_tree: Vec<(Vec<Com>, Vec<Vec<u64>>)> = (0..p.tau)
         .into_par_iter()
         .map(|i| {
-            let k = depths[i];
-            let leaves = ggm_reconstruct(&pf.paths[i], k, ds[i]);
+            let k = bavc.depth(i);
+            let leaves = &all_leaves[i];
             let coms: Vec<Com> = leaves
                 .par_iter()
                 .enumerate()
-                .map(|(x, s)| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&pf.salt, i, x, s) })
+                .map(|(x, s)| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&iv, i, x, s) })
                 .collect();
             let di = ds[i];
             let (_, mut cols) = convert(k, lay.nw, |y, out| {
-                if y == 0 { out.fill(0) } else { expand_leaf(&leaves[y ^ di], out) }
+                if y == 0 { out.fill(0) } else { expand_leaf(&leaves[y ^ di], &iv, leaf_tweak(i), out) }
             });
             if i >= 1 {
                 for (b, col) in cols.iter_mut().enumerate() {
@@ -509,17 +623,21 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         })
         .collect();
     let coms: Vec<Vec<Com>> = per_tree.iter().map(|t| t.0.clone()).collect();
-    if hash_coms(&coms) != pf.h_com {
-        return false;
-    }
-    let cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
+    let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
+    pad_columns(&mut cols, lay.nw);
 
-    // VOLE consistency check.
+    tr.absorb(&hash_coms(&coms));
+    for c in &pf.corrections {
+        tr.absorb_words(c);
+    }
+    let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
+
+    // VOLE consistency check: the verifier's tags, shifted by u_tilde where Delta has a 1.
     let vt: Vec<[u128; 2]> = cols
         .par_iter()
         .enumerate()
         .map(|(gb, c)| {
-            let mut h = vole_hash(c, &lay, &r);
+            let mut h = vole_hash(c, &lay, &key);
             if (delta >> gb) & 1 == 1 {
                 h[0] ^= pf.u_tilde[0];
                 h[1] ^= pf.u_tilde[1];
@@ -527,11 +645,13 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
             h
         })
         .collect();
-    if hash_vtilde(&vt) != pf.h_v {
-        return false;
-    }
+    tr.absorb(&pf.u_tilde[0].to_le_bytes());
+    tr.absorb(&pf.u_tilde[1].to_le_bytes());
+    tr.absorb(&hash_vtilde(&vt));
+    tr.absorb_words(&pf.d);
+    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
 
-    // Constraint check.
+    // Constraint check: recompute the coefficient a_0 that makes the identity hold.
     let rows = columns_to_rows(&cols, lay.l1);
     let dl = F(delta);
     let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
@@ -545,13 +665,18 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         carry_cap: p.carry_cap,
     };
     minikey_relation(&mut ctx, &[], len, sk);
-    let mut lhs = ctx.core.acc;
+    let mut a0 = ctx.core.acc;
     for j in 0..p.dmax - 1 {
-        lhs += delta_pow[j] * mask_elem(&rows, lay.m0 + 128 * j);
+        a0 += delta_pow[j] * mask_elem(&rows, lay.m0 + 128 * j);
     }
-    let mut rhs = F::ZERO;
     for (m, a) in pf.a_tilde.iter().enumerate() {
-        rhs += *a * delta_pow[m];
+        a0 += *a * delta_pow[m + 1];
     }
-    lhs == rhs
+
+    // The transcript must lead back to Delta.
+    tr.absorb(&a0.0.to_le_bytes());
+    for a in &pf.a_tilde {
+        tr.absorb(&a.0.to_le_bytes());
+    }
+    tr.delta(pf.ctr) == delta
 }
