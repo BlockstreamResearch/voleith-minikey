@@ -1,46 +1,58 @@
 #![allow(deprecated)] // generic-array 0.14, as re-exported by aes 0.8
-//! VOLE-in-the-head: tau GGM trees, all-but-one vector commitments, and their
-//! conversion into a VOLE correlation q = v + u * Delta over GF(2^128).
+//! VOLE-in-the-head: one GGM tree as a batch of tau all-but-one vector commitments, and
+//! their conversion into a VOLE correlation q = v + u * Delta over GF(2^128).
 use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use rayon::prelude::*;
 
 pub type Seed = [u8; 16];
 pub type Com = [u8; 32];
+/// Per-proof initialisation vector of the PRG.
+pub type Iv = [u8; 16];
 
+/// Tweak of the leaf expansion of vector `i`: `2^31 + i`, above every GGM node index.
+pub fn leaf_tweak(i: usize) -> u32 {
+    (1 << 31) + i as u32
+}
 
-/// Length-doubling PRG for GGM nodes: AES under the node seed on two constants.
+/// AES-CTR block `j` under tweak `twk`: the IV with `twk` added to its upper 32-bit word and `j` to its lower one.
 #[inline]
-fn prg2(seed: &Seed) -> (Seed, Seed) {
+fn ctr_block(iv: &Iv, twk: u32, j: u32) -> GenericArray<u8, aes::cipher::consts::U16> {
+    let word = |i: usize| u32::from_le_bytes(iv[4 * i..4 * i + 4].try_into().unwrap());
+    let mut b = [0u8; 16];
+    b[0..4].copy_from_slice(&word(0).wrapping_add(j).to_le_bytes());
+    b[4..12].copy_from_slice(&iv[4..12]);
+    b[12..16].copy_from_slice(&word(3).wrapping_add(twk).to_le_bytes());
+    GenericArray::from(b)
+}
+
+/// Length-doubling PRG for GGM node `node`: two blocks of the tweakable PRG with tweak `node`.
+#[inline]
+fn prg2(seed: &Seed, iv: &Iv, node: usize) -> (Seed, Seed) {
     let c = Aes128::new(GenericArray::from_slice(seed));
-    let mut b = [GenericArray::from([0u8; 16]), GenericArray::from([0u8; 16])];
-    b[1][0] = 1;
+    let mut b = [ctr_block(iv, node as u32, 0), ctr_block(iv, node as u32, 1)];
     c.encrypt_blocks(&mut b);
     (b[0].into(), b[1].into())
 }
 
-/// Expands a leaf seed into `nw` 64-bit words (AES-CTR under the leaf seed; the counter
-/// has its top bit set so it never collides with the GGM constants).
-pub fn expand_leaf(seed: &Seed, out: &mut [u64]) {
+/// Expands a leaf seed into `out` (AES-CTR under the leaf seed, tweak `twk`).
+pub fn expand_leaf(seed: &Seed, iv: &Iv, twk: u32, out: &mut [u64]) {
     let c = Aes128::new(GenericArray::from_slice(seed));
     // `out` may hold an odd number of words: the last block fills half a pair.
     let nblk = out.len().div_ceil(2);
-    let mut blocks: Vec<GenericArray<u8, aes::cipher::consts::U16>> = (0..nblk)
-        .map(|j| {
-            let ctr: u128 = (1u128 << 127) | j as u128;
-            GenericArray::from(ctr.to_le_bytes())
-        })
-        .collect();
+    let mut blocks: Vec<GenericArray<u8, aes::cipher::consts::U16>> =
+        (0..nblk).map(|j| ctr_block(iv, twk, j as u32)).collect();
     c.encrypt_blocks(&mut blocks);
     for (w, x) in out.iter_mut().zip(blocks.iter().flat_map(|b| b.chunks(8))) {
         *w = u64::from_le_bytes(x.try_into().unwrap());
     }
 }
 
-pub fn leaf_com(salt: &[u8; 32], tree: usize, leaf: usize, seed: &Seed) -> Com {
+/// Commitment to leaf `leaf` of vector `tree`.
+pub fn leaf_com(iv: &Iv, tree: usize, leaf: usize, seed: &Seed) -> Com {
     let mut h = blake3::Hasher::new();
     h.update(b"minikey-voleith leaf");
-    h.update(salt);
+    h.update(iv);
     h.update(&(tree as u32).to_le_bytes());
     h.update(&(leaf as u32).to_le_bytes());
     h.update(seed);
@@ -88,7 +100,7 @@ impl Bavc {
     }
 
     /// Expands the whole tree from its root, one level at a time.
-    pub fn expand(&self, root: Seed) -> Vec<Seed> {
+    pub fn expand(&self, root: Seed, iv: &Iv) -> Vec<Seed> {
         let mut t = vec![[0u8; 16]; 2 * self.l - 1];
         t[0] = root;
         let mut lo = 0;
@@ -96,7 +108,7 @@ impl Bavc {
             let hi = (2 * lo + 1).min(self.l - 1);
             let (head, tail) = t.split_at_mut(2 * lo + 1);
             tail[..2 * (hi - lo)].par_chunks_mut(2).enumerate().for_each(|(x, ch)| {
-                (ch[0], ch[1]) = prg2(&head[lo + x]);
+                (ch[0], ch[1]) = prg2(&head[lo + x], iv, lo + x);
             });
             lo = 2 * lo + 1;
         }
@@ -137,7 +149,7 @@ impl Bavc {
 
     /// Rebuilds every leaf but the hidden ones from an opening. Returns, per vector, its leaves with the hidden one set to zero,
     /// or `None` if the opening has the wrong number of seeds.
-    pub fn reconstruct(&self, opening: &[Seed], hidden: &[usize]) -> Option<Vec<Vec<Seed>>> {
+    pub fn reconstruct(&self, opening: &[Seed], hidden: &[usize], iv: &Iv) -> Option<Vec<Vec<Seed>>> {
         let m = self.marks(hidden);
         let mut t: Vec<Option<Seed>> = vec![None; 2 * self.l - 1];
         let mut it = opening.iter();
@@ -153,7 +165,7 @@ impl Bavc {
             let (head, tail) = t.split_at_mut(2 * lo + 1);
             tail[..2 * (hi - lo)].par_chunks_mut(2).enumerate().for_each(|(x, ch)| {
                 if let Some(s) = head[lo + x] {
-                    let (a, b) = prg2(&s);
+                    let (a, b) = prg2(&s, iv, lo + x);
                     (ch[0], ch[1]) = (Some(a), Some(b));
                 }
             });
@@ -250,6 +262,17 @@ mod tests {
         }
     }
     #[test]
+    fn ctr_block_adds_tweak_and_counter() {
+        let mut iv = [0u8; 16];
+        iv[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        iv[12..16].copy_from_slice(&5u32.to_le_bytes());
+        let b = ctr_block(&iv, 7, 1);
+        assert_eq!(&b[0..4], &0u32.to_le_bytes()); // wraps modulo 2^32, no carry
+        assert_eq!(&b[4..12], &[0u8; 8]);
+        assert_eq!(&b[12..16], &12u32.to_le_bytes());
+    }
+
+    #[test]
     fn bavc_roundtrip() {
         for (tau, bits) in [(16, 120), (11, 120), (6, 20), (5, 17)] {
             let b = Bavc::new(tau, bits);
@@ -262,13 +285,14 @@ mod tests {
                 }
             }
             assert!(seen[b.l - 1..].iter().all(|&x| x));
-            let t = b.expand([7u8; 16]);
+            let iv = [3u8; 16];
+            let t = b.expand([7u8; 16], &iv);
             for seed in 0..20usize {
                 let hidden: Vec<usize> = (0..tau).map(|i| (seed * 2654435761 + i * 97) % (1 << b.depth(i))).collect();
                 let open = b.open(&t, &hidden);
                 assert_eq!(open.len(), b.open_size(&hidden));
                 assert!(open.len() <= bits);
-                let rec = b.reconstruct(&open, &hidden).unwrap();
+                let rec = b.reconstruct(&open, &hidden, &iv).unwrap();
                 for i in 0..tau {
                     let leaves = b.leaves(&t, i);
                     for (j, l) in leaves.iter().enumerate() {
@@ -279,7 +303,7 @@ mod tests {
                         }
                     }
                 }
-                assert!(b.reconstruct(&open[1..], &hidden).is_none());
+                assert!(b.reconstruct(&open[1..], &hidden, &iv).is_none());
             }
         }
     }

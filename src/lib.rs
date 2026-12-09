@@ -160,7 +160,8 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
 /// The proof carries the last challenge `delta` instead of what the verifier can recompute.
 /// The verifier rebuilds the transcript and accepts only if it leads back to `delta`.
 pub struct Proof {
-    pub salt: [u8; 32],
+    /// Per-proof randomness; the PRG's IV is a hash of it and of the statement.
+    pub iv_pre: [u8; 16],
     pub corrections: Vec<Vec<u64>>,
     /// VOLE check of the committed string: 128 + 16 bits.
     pub u_tilde: [u128; 2],
@@ -182,7 +183,7 @@ impl Proof {
     /// Serialized size in bytes (bit strings packed to their exact length).
     pub fn size(&self) -> usize {
         let (l, len) = self.nbits;
-        32
+        16
             + self.corrections.len() * len.div_ceil(8)
             + VOLE_CHECK_BITS / 8
             + l.div_ceil(8)
@@ -201,7 +202,7 @@ impl Proof {
     pub fn to_bytes(&self) -> Vec<u8> {
         let (l, len) = self.nbits;
         let mut out = Vec::with_capacity(self.size());
-        out.extend_from_slice(&self.salt);
+        out.extend_from_slice(&self.iv_pre);
         for c in &self.corrections {
             put_bits(&mut out, c, len);
         }
@@ -230,7 +231,7 @@ impl Proof {
         }
         let lay = layout(p, st.minikey_len, &st.sk);
         let mut r = Reader(bytes);
-        let salt = r.take(32)?.try_into().ok()?;
+        let iv_pre = r.take(16)?.try_into().ok()?;
         let corrections = (1..p.tau).map(|_| r.bits(lay.len, lay.nw)).collect::<Option<Vec<_>>>()?;
         let u_tilde = [r.u128()?, u16::from_le_bytes(r.take(2)?.try_into().ok()?) as u128];
         let d = r.bits(lay.l, lay.l.div_ceil(64))?;
@@ -242,7 +243,7 @@ impl Proof {
         if !r.0.is_empty() {
             return None;
         }
-        Some(Proof { salt, corrections, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.len) })
+        Some(Proof { iv_pre, corrections, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.len) })
     }
 }
 
@@ -285,7 +286,7 @@ impl<'a> Reader<'a> {
 
 struct Transcript(blake3::Hasher);
 impl Transcript {
-    fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], salt: &[u8; 32]) -> Self {
+    fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], iv_pre: &[u8; 16]) -> Self {
         let mut h = blake3::Hasher::new();
         h.update(b"minikey-voleith v1");
         for x in [p.tau, p.w_grind, p.dmax, p.carry_cap, len] {
@@ -293,7 +294,7 @@ impl Transcript {
         }
         h.update(sk);
         h.update(msg);
-        h.update(salt);
+        h.update(iv_pre);
         Transcript(h)
     }
     fn absorb(&mut self, b: &[u8]) {
@@ -304,6 +305,15 @@ impl Transcript {
             self.0.update(&x.to_le_bytes());
         }
     }
+    /// The PRG's IV: a hash of `iv_pre` and of the statement, so that no two statements share one.
+    fn iv(&self) -> Iv {
+        let mut h = self.0.clone();
+        h.update(b"iv");
+        let mut out = [0u8; 16];
+        h.finalize_xof().fill(&mut out);
+        out
+    }
+
     /// The Delta challenge for grinding counter `ctr`
     fn delta(&self, ctr: u32) -> u128 {
         let mut h = self.0.clone();
@@ -457,20 +467,22 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let lay = layout_from(p, w.len(), nc);
     let bavc = p.bavc();
     let mut rng = rand::rng();
-    let mut salt = [0u8; 32];
-    rng.fill_bytes(&mut salt);
+    let mut iv_pre = [0u8; 16];
+    rng.fill_bytes(&mut iv_pre);
     let mut root = [0u8; 16];
     rng.fill_bytes(&mut root);
+    let mut tr = Transcript::new(p, len, sk, msg, &iv_pre);
+    let iv = tr.iv();
 
     // 1. One GGM tree, leaf commitments, small VOLEs.
-    let tree = bavc.expand(root);
+    let tree = bavc.expand(root, &iv);
     let trees: Vec<(Vec<Com>, Vec<u64>, Vec<Vec<u64>>)> = (0..p.tau)
         .into_par_iter()
         .map(|i| {
             let k = bavc.depth(i);
             let leaves = bavc.leaves(&tree, i);
-            let coms: Vec<Com> = leaves.par_iter().enumerate().map(|(x, s)| leaf_com(&salt, i, x, s)).collect();
-            let (u, cols) = convert(k, lay.nw, |x, out| expand_leaf(&leaves[x], out));
+            let coms: Vec<Com> = leaves.par_iter().enumerate().map(|(x, s)| leaf_com(&iv, i, x, s)).collect();
+            let (u, cols) = convert(k, lay.nw, |x, out| expand_leaf(&leaves[x], &iv, leaf_tweak(i), out));
             (coms, u, cols)
         })
         .collect();
@@ -489,7 +501,6 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.2.iter().cloned()).collect();
     pad_columns(&mut cols, lay.nw);
 
-    let mut tr = Transcript::new(p, len, sk, msg, &salt);
     tr.absorb(&h_com);
     for c in &corrections {
         tr.absorb_words(c);
@@ -550,7 +561,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     nodes.resize(p.t_open, [0u8; 16]);
     let hidden_coms = (0..p.tau).map(|i| coms[i][ds[i]]).collect();
     let a_tilde = a_tilde[1..].to_vec();
-    Proof { salt, corrections, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.len) }
+    Proof { iv_pre, corrections, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.len) }
 }
 
 /// Verifies a proof of the statement under the parameters `p`.
@@ -578,7 +589,9 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     if n_open > p.t_open || pf.nodes[n_open..].iter().any(|s| *s != [0u8; 16]) {
         return false;
     }
-    let Some(all_leaves) = bavc.reconstruct(&pf.nodes[..n_open], &ds) else {
+    let mut tr = Transcript::new(p, len, sk, msg, &pf.iv_pre);
+    let iv = tr.iv();
+    let Some(all_leaves) = bavc.reconstruct(&pf.nodes[..n_open], &ds, &iv) else {
         return false;
     };
 
@@ -591,11 +604,11 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
             let coms: Vec<Com> = leaves
                 .par_iter()
                 .enumerate()
-                .map(|(x, s)| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&pf.salt, i, x, s) })
+                .map(|(x, s)| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&iv, i, x, s) })
                 .collect();
             let di = ds[i];
             let (_, mut cols) = convert(k, lay.nw, |y, out| {
-                if y == 0 { out.fill(0) } else { expand_leaf(&leaves[y ^ di], out) }
+                if y == 0 { out.fill(0) } else { expand_leaf(&leaves[y ^ di], &iv, leaf_tweak(i), out) }
             });
             if i >= 1 {
                 for (b, col) in cols.iter_mut().enumerate() {
@@ -613,7 +626,6 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
     pad_columns(&mut cols, lay.nw);
 
-    let mut tr = Transcript::new(p, len, sk, msg, &pf.salt);
     tr.absorb(&hash_coms(&coms));
     for c in &pf.corrections {
         tr.absorb_words(c);

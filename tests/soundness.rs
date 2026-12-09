@@ -149,7 +149,7 @@ fn tampered_proofs_are_rejected() {
     let msg = [7u8; 32];
     let (st, pf) = prove(&p, WIKI, &msg).unwrap();
     let tamper: Vec<(&str, Box<dyn Fn(&mut Proof)>)> = vec![
-        ("salt", Box::new(|q| q.salt[0] ^= 1)),
+        ("IV", Box::new(|q| q.iv_pre[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
         ("VOLE check u, last 16 bits", Box::new(|q| q.u_tilde[1] ^= 1)),
