@@ -1,6 +1,6 @@
 //! Benchmark of the VOLE-in-the-head minikey prover.
 //!
-//! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind] ...]`
+//! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind[,t_open]] ...]`
 //! With no configuration: tau in {22, 16, 11, 10, 8} at degree 6, plus the degree-3
 //! circuit at tau 16 for reference. tau = 6 takes seconds and ~27 GB: ask for it with
 //! `bench 3 6,6,3`.
@@ -28,8 +28,11 @@ fn main() {
         .filter_map(|s| {
             let v: Vec<usize> = s.split(',').filter_map(|x| x.parse().ok()).collect();
             let w_grind = v.get(3).copied().unwrap_or(Params::W_GRIND);
-            let p = (v.len() == 3 || v.len() == 4)
-                .then(|| Params { tau: v[0], w_grind, dmax: v[1], carry_cap: v[2] });
+            let tuned = Params::with_tau(*v.first()?).filter(|_| w_grind == Params::W_GRIND);
+            let t_open = v.get(4).copied().unwrap_or(tuned.map_or(128 - w_grind.min(128), |q| q.t_open));
+            let p = (3..=5)
+                .contains(&v.len())
+                .then(|| Params { tau: v[0], w_grind, t_open, dmax: v[1], carry_cap: v[2] });
             match p {
                 Some(p) if p.is_valid() => Some(p),
                 _ => {

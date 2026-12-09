@@ -81,7 +81,7 @@ RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
 
 - **Not audited.** The code has no constant-time care. The tests are not a soundness proof.
 - **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1. The VOLE check is FAEST v2's VOLEHash. One departure from FAEST has no proof here: the constraint check goes up to degree 6. That costs `log2(6)` bits in the Schwartz-Zippel term, which stays near 2^-125.
-- **No FAEST v2 optimisations.** FAEST v2 shares one tree and grinds to shorten the openings. Neither is here. They would save another 1 to 3 KB.
+- **No FAEST v3 optimisations.** The commitment follows FAEST v2: one GGM tree for all vectors, openings capped at `t_open` seeds, and grinding. FAEST v3's CRT-based VOLE masks are not here; they would shrink the five degree-6 masks.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 

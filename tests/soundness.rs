@@ -159,10 +159,11 @@ fn tampered_proofs_are_rejected() {
         ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
         ("Delta, grinding bits", Box::new(|q| q.delta ^= 1 << 127)),
         ("grinding counter", Box::new(|q| q.ctr ^= 1)),
-        ("co-path seed", Box::new(|q| q.paths[4][2][0] ^= 1)),
+        ("opening seed", Box::new(|q| q.nodes[4][2] ^= 1)),
+        ("opening padding", Box::new(|q| q.nodes[109][0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
         ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
-        ("missing co-path seed", Box::new(|q| { q.paths[0].pop(); })),
+        ("missing opening seed", Box::new(|q| { q.nodes.pop(); })),
     ];
     for (what, f) in tamper {
         let mut q = pf.clone();
@@ -210,7 +211,7 @@ fn parameter_selection() {
 fn grinding() {
     let msg = [5u8; 32];
     for w in [0, 8, 12] {
-        let p = Params { w_grind: w, ..Params::FAST };
+        let p = Params { w_grind: w, t_open: 128 - w, ..Params::FAST };
         let (st, pf) = prove(&p, WIKI, &msg).unwrap();
         assert!(verify(&p, &st, &pf), "w_grind = {w}");
         let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
