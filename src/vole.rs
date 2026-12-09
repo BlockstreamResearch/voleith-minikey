@@ -8,10 +8,10 @@ use rayon::prelude::*;
 pub type Seed = [u8; 16];
 pub type Com = [u8; 32];
 
-/// Split of the 128 Delta bits over tau trees (tree `i` has `2^k[i]` leaves).
-pub fn tree_depths(tau: usize) -> Vec<usize> {
-    let base = 128 / tau;
-    let extra = 128 % tau;
+/// Split of `bits` Delta bits over tau trees (tree `i` has `2^k[i]` leaves), larger trees first.
+pub fn tree_depths(tau: usize, bits: usize) -> Vec<usize> {
+    let base = bits / tau;
+    let extra = bits % tau;
     (0..tau).map(|i| base + (i < extra) as usize).collect()
 }
 

@@ -42,18 +42,18 @@ The circuit commits a new bit only when a product would exceed the degree budget
 
 ## Parameters
 
-Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments.
+Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments. As in FAEST v2, the prover grinds: the top `w_grind = 8` bits of `Delta` must be zero, which costs about 2^8 hashes, and the trees only cover the other 120 bits.
 
 | Setting | Trees `tau` | Leaves per tree | Degree |
 |---|---|---|---|
-| `Params::with_tau(22)` | 22 | 2^6 | 6 |
-| `Params::FAST` | 16 | 2^8 | 6 |
-| `Params::SMALL` | 11 | 2^11 to 2^12 | 6 |
-| `Params::with_tau(10)` | 10 | 2^13 | 6 |
-| `Params::with_tau(8)` | 8 | 2^16 | 6 |
-| `Params::with_tau(6)` | 6 | 2^22 | 6 |
+| `Params::with_tau(22)` | 22 | 2^5 to 2^6 | 6 |
+| `Params::FAST` | 16 | 2^7 to 2^8 | 6 |
+| `Params::SMALL` | 11 | 2^10 to 2^11 | 6 |
+| `Params::with_tau(10)` | 10 | 2^12 | 6 |
+| `Params::with_tau(8)` | 8 | 2^15 | 6 |
+| `Params::with_tau(6)` | 6 | 2^20 | 6 |
 
-`tau` trades time for size. The prover expands about `tau * 2^(128/tau)` leaves, so time falls fast as `tau` grows, while the proof grows linearly with `tau`. `Params::TAUS` lists these settings.
+`tau` trades time for size. The prover expands about `tau * 2^(120/tau)` leaves, so time falls fast as `tau` grows, while the proof grows linearly with `tau`. `Params::TAUS` lists these settings.
 
 ## Benchmarks
 

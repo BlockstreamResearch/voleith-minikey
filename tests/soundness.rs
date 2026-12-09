@@ -156,6 +156,7 @@ fn tampered_proofs_are_rejected() {
         ("VOLE check V", Box::new(|q| q.h_v[0] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
         ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
+        ("grinding counter", Box::new(|q| q.ctr ^= 1)),
         ("co-path seed", Box::new(|q| q.paths[4][2][0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
         ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
@@ -193,9 +194,24 @@ fn parameter_selection() {
     }
     assert_eq!(Params::with_tau(5), None);
     assert_eq!(Params::FAST.max_tree_depth(), 8);
-    assert_eq!(Params::SMALL.max_tree_depth(), 12);
+    assert_eq!(Params::SMALL.max_tree_depth(), 11);
     // Invalid parameters never verify.
     let (st, pf) = prove(&Params::FAST, WIKI, &[0; 32]).unwrap();
     assert!(!verify(&Params { dmax: 7, ..Params::FAST }, &st, &pf));
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
+    assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
+    assert!(!Params { tau: 121, w_grind: 8, ..Params::FAST }.is_valid());
+}
+
+/// Grinding.
+#[test]
+fn grinding() {
+    let msg = [5u8; 32];
+    for w in [0, 8, 12] {
+        let p = Params { w_grind: w, ..Params::FAST };
+        let (st, pf) = prove(&p, WIKI, &msg).unwrap();
+        assert!(verify(&p, &st, &pf), "w_grind = {w}");
+        let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
+        assert!(verify(&p, &st, &back));
+    }
 }

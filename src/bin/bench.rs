@@ -1,6 +1,6 @@
 //! Benchmark of the VOLE-in-the-head minikey prover.
 //!
-//! Usage: `bench [runs] [tau,dmax,carry_cap ...]`
+//! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind] ...]`
 //! With no configuration: tau in {22, 16, 11, 10, 8} at degree 6, plus the degree-3
 //! circuit at tau 16 for reference. tau = 6 takes seconds and ~27 GB: ask for it with
 //! `bench 3 6,6,3`.
@@ -27,7 +27,9 @@ fn main() {
         .skip(2)
         .filter_map(|s| {
             let v: Vec<usize> = s.split(',').filter_map(|x| x.parse().ok()).collect();
-            let p = (v.len() == 3).then(|| Params { tau: v[0], dmax: v[1], carry_cap: v[2] });
+            let w_grind = v.get(3).copied().unwrap_or(Params::W_GRIND);
+            let p = (v.len() == 3 || v.len() == 4)
+                .then(|| Params { tau: v[0], w_grind, dmax: v[1], carry_cap: v[2] });
             match p {
                 Some(p) if p.is_valid() => Some(p),
                 _ => {
@@ -39,7 +41,7 @@ fn main() {
         .collect();
     if cfgs.is_empty() {
         cfgs = Params::TAUS.iter().filter(|&&t| t >= 8).filter_map(|&t| Params::with_tau(t)).collect();
-        cfgs.push(Params { tau: 16, dmax: 3, carry_cap: 2 });
+        cfgs.push(Params { tau: 16, dmax: 3, carry_cap: 2, ..Params::FAST });
     }
     let minikey = test_minikey(30, 1);
     let msg = [0x42u8; 32];

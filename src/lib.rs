@@ -44,9 +44,13 @@ use vole::*;
 /// the transcript, so a proof never verifies under other parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
-    /// Number of GGM trees; 128/tau bits of Delta per tree. Time against size: the prover
-    /// expands about `tau * 2^(128/tau)` leaves, while the proof grows linearly in `tau`.
+    /// Number of GGM trees; together they cover `128 - w_grind` bits of Delta. Time
+    /// against size: the prover expands about `tau * 2^((128 - w_grind)/tau)` leaves, while
+    /// the proof grows linearly in `tau`.
     pub tau: usize,
+    /// Grinding: the top `w_grind` bits of Delta must be zero.
+    /// The prover finds such a Delta with about `2^w_grind` hashes, and the trees shrink by `w_grind` bits.
+    pub w_grind: usize,
     /// Degree budget of the constraints (at most 6).
     pub dmax: usize,
     /// Max degree of an uncommitted carry.
@@ -54,31 +58,38 @@ pub struct Params {
 }
 
 impl Params {
-    /// Fastest of the 128-bit settings: 16 trees of 2^8 leaves (FAEST-128f-like).
-    pub const FAST: Params = Params { tau: 16, dmax: 6, carry_cap: 3 };
-    /// Smaller proofs, slower: 11 trees of 2^11-2^12 leaves (FAEST-128s-like).
-    pub const SMALL: Params = Params { tau: 11, dmax: 6, carry_cap: 3 };
+    /// Default grinding: 2^8 hashes, as in FAEST-128f.
+    pub const W_GRIND: usize = 8;
+    /// Fastest of the 128-bit settings: 16 trees of 2^7-2^8 leaves (FAEST-128f-like).
+    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, dmax: 6, carry_cap: 3 };
+    /// Smaller proofs, slower: 11 trees of 2^10-2^11 leaves (FAEST-128s-like).
+    pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, dmax: 6, carry_cap: 3 };
     /// Numbers of trees with a benchmarked degree-6 setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Below 8 trees the prover
     /// needs seconds and gigabytes of memory.
     pub const TAUS: [usize; 6] = [22, 16, 11, 10, 8, 6];
 
-    /// The degree-6 setting with `tau` trees (any `tau` in `6..=128`).
+    /// The degree-6 setting with `tau` trees and the default grinding (any `tau` in `6..=120`).
     pub const fn with_tau(tau: usize) -> Option<Params> {
-        let p = Params { tau, dmax: 6, carry_cap: 3 };
+        let p = Params { tau, w_grind: Self::W_GRIND, dmax: 6, carry_cap: 3 };
         if p.is_valid() { Some(p) } else { None }
     }
 
-    /// Whether the parameters are supported: `6 <= tau <= 128`, `2 <= dmax <= 6` and
-    /// `1 <= carry_cap <= dmax`. All give a 128-bit Delta.
+    /// Whether the parameters are supported: `w_grind <= 24`, `6 <= tau <= 128 - w_grind`,
+    /// `2 <= dmax <= 6` and `1 <= carry_cap <= dmax`. All give a 128-bit Delta.
     pub const fn is_valid(&self) -> bool {
-        self.tau >= 6 && self.tau <= 128 && self.dmax >= 2 && self.dmax <= DMAX
-            && self.carry_cap >= 1 && self.carry_cap <= self.dmax
+        self.w_grind <= 24 && self.tau >= 6 && self.tau <= 128 - self.w_grind
+            && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
     }
 
     /// Number of leaves of the largest GGM tree, as a power of two.
     pub fn max_tree_depth(&self) -> usize {
-        128usize.div_ceil(self.tau)
+        (128 - self.w_grind).div_ceil(self.tau)
+    }
+
+    /// Depths of the GGM trees: `128 - w_grind` bits split over `tau` trees, larger first.
+    fn depths(&self) -> Vec<usize> {
+        tree_depths(self.tau, 128 - self.w_grind)
     }
 }
 
@@ -138,6 +149,8 @@ pub struct Proof {
     pub h_v: [u8; 32],
     pub d: Vec<u64>,
     pub a_tilde: Vec<F>,
+    /// Grinding counter
+    pub ctr: u32,
     pub paths: Vec<Vec<Seed>>,
     pub hidden_coms: Vec<Com>,
     /// Bit lengths of the witness correction and of each VOLE correction.
@@ -154,6 +167,7 @@ impl Proof {
             + 32
             + l.div_ceil(8)
             + 16 * self.a_tilde.len()
+            + 4
             + 16 * self.paths.iter().map(|p| p.len()).sum::<usize>()
             + 32 * self.hidden_coms.len()
     }
@@ -178,6 +192,7 @@ impl Proof {
         for a in &self.a_tilde {
             out.extend_from_slice(&a.0.to_le_bytes());
         }
+        out.extend_from_slice(&self.ctr.to_le_bytes());
         for path in &self.paths {
             for s in path {
                 out.extend_from_slice(s);
@@ -204,7 +219,8 @@ impl Proof {
         let h_v = r.take(32)?.try_into().ok()?;
         let d = r.bits(lay.l, lay.l.div_ceil(64))?;
         let a_tilde = (0..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
-        let paths = tree_depths(p.tau)
+        let ctr = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+        let paths = p.depths()
             .iter()
             .map(|&k| (0..k).map(|_| r.take(16).and_then(|b| b.try_into().ok())).collect::<Option<Vec<Seed>>>())
             .collect::<Option<Vec<_>>>()?;
@@ -212,7 +228,7 @@ impl Proof {
         if !r.0.is_empty() {
             return None;
         }
-        Some(Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, paths, hidden_coms, nbits: (lay.l, lay.len) })
+        Some(Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, ctr, paths, hidden_coms, nbits: (lay.l, lay.len) })
     }
 }
 
@@ -258,7 +274,7 @@ impl Transcript {
     fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], salt: &[u8; 32]) -> Self {
         let mut h = blake3::Hasher::new();
         h.update(b"minikey-voleith v1");
-        for x in [p.tau, p.dmax, p.carry_cap, len] {
+        for x in [p.tau, p.w_grind, p.dmax, p.carry_cap, len] {
             h.update(&(x as u64).to_le_bytes());
         }
         h.update(sk);
@@ -274,6 +290,16 @@ impl Transcript {
             self.0.update(&x.to_le_bytes());
         }
     }
+    /// The Delta challenge for grinding counter `ctr`
+    fn delta(&self, ctr: u32) -> u128 {
+        let mut h = self.0.clone();
+        h.update(b"delta");
+        h.update(&ctr.to_le_bytes());
+        let mut out = [0u8; 16];
+        h.finalize_xof().fill(&mut out);
+        u128::from_le_bytes(out)
+    }
+
     fn challenge(&mut self, label: &[u8], n: usize) -> Vec<u128> {
         let mut h = self.0.clone();
         h.update(label);
@@ -325,6 +351,16 @@ fn mask_elem(rows: &[u128], at: usize) -> F {
     acc
 }
 
+/// Whether the top `w_grind` bits of `delta` are zero.
+fn ground(p: &Params, delta: u128) -> bool {
+    p.w_grind == 0 || delta >> (128 - p.w_grind) == 0
+}
+
+/// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.
+fn pad_columns(cols: &mut Vec<Vec<u64>>, nw: usize) {
+    cols.resize(128, vec![0u64; nw]);
+}
+
 fn deltas(depths: &[usize], delta: u128) -> Vec<usize> {
     let mut off = 0;
     depths
@@ -363,7 +399,7 @@ pub fn prove_with_witness(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 
 fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
     let len = minikey.len();
     let lay = layout_from(p, w.len(), nc);
-    let depths = tree_depths(p.tau);
+    let depths = p.depths();
     let mut rng = rand::rng();
     let mut salt = [0u8; 32];
     rng.fill_bytes(&mut salt);
@@ -387,7 +423,8 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let u = trees[0].2.clone();
     let corrections: Vec<Vec<u64>> =
         trees[1..].iter().map(|t| t.2.iter().zip(&u).map(|(a, b)| a ^ b).collect()).collect();
-    let cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.3.iter().cloned()).collect();
+    let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.3.iter().cloned()).collect();
+    pad_columns(&mut cols, lay.nw);
 
     let mut tr = Transcript::new(p, len, sk, msg, &salt);
     tr.absorb(&h_com);
@@ -439,13 +476,16 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     for a in &a_tilde {
         tr.absorb(&a.0.to_le_bytes());
     }
-    let delta = tr.challenge(b"delta", 1)[0];
+    let (ctr, delta) = (0u32..)
+        .map(|c| (c, tr.delta(c)))
+        .find(|&(_, d)| ground(p, d))
+        .expect("grinding exhausted the counter");
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&depths, delta);
     let paths = (0..p.tau).map(|i| ggm_open(&trees[i].0, depths[i], ds[i])).collect();
     let hidden_coms = (0..p.tau).map(|i| coms[i][ds[i]]).collect();
-    Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, paths, hidden_coms, nbits: (lay.l, lay.len) }
+    Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, ctr, paths, hidden_coms, nbits: (lay.l, lay.len) }
 }
 
 /// Verifies a proof of the statement under the parameters `p`.
@@ -455,7 +495,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     let (sk, msg, len) = (&st.sk, &st.msg, st.minikey_len);
     let lay = layout(p, len, sk);
-    let depths = tree_depths(p.tau);
+    let depths = p.depths();
     if pf.corrections.len() != p.tau - 1 || pf.paths.len() != p.tau || pf.a_tilde.len() != p.dmax
         || pf.hidden_coms.len() != p.tau
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
@@ -478,7 +518,10 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     for a in &pf.a_tilde {
         tr.absorb(&a.0.to_le_bytes());
     }
-    let delta = tr.challenge(b"delta", 1)[0];
+    let delta = tr.delta(pf.ctr);
+    if !ground(p, delta) {
+        return false;
+    }
     let ds = deltas(&depths, delta);
 
     // Rebuild the trees and the verifier's side of the VOLE.
@@ -512,7 +555,8 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     if hash_coms(&coms) != pf.h_com {
         return false;
     }
-    let cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
+    let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
+    pad_columns(&mut cols, lay.nw);
 
     // VOLE consistency check.
     let vt: Vec<[u128; 2]> = cols
