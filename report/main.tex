@@ -1,0 +1,274 @@
+\documentclass[11pt,a4paper]{article}
+
+\input{macros}
+
+\title{\texorpdfstring{\hologram}{Hologram}: ZK-based rescue for Casascius coins}
+\author{Oleksand Kurbatov, Dmytrii Kurbatov \\ \\  $\mathtt{Blockstream \ Research}$}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 35.9\,ms with 17.0KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
+\end{abstract}
+
+\section{How Casascius coins work}
+
+Between September 2011 and November 2013, Mike Caldwell was minting physical \btc~\cite{wiki-casascius}. A Casascius coin is a round of brass, silver or gold with a piece of paper hidden behind a hologram. The paper carries a private key; the hologram carries the beginning of the matching address, so the user can look the coin up on a block explorer and check that it is still funded. Peel the sticker and it leaves a honeycomb pattern behind: the coin is now ``opened'' and, from a collector's point of view, mostly a nice piece of metal. A surprising number of such coins were never opened (public trackers count tens of thousands of BTC still sitting on unredeemed Casascius addresses~\cite{bitcoincom-casascius-2022}).
+
+\subsection{The minikey}
+
+The secret under the hologram is not a 64-character hex private key. It is a \emph{minikey}, a short base58 string that starts with \texttt{S}:
+
+\begin{center}
+\texttt{SyaxKDPcHXNpSR2QasG8iSSqqJcJxm}
+\end{center}
+
+The minikey format~\cite{wiki-minikey}:
+\begin{enumerate}
+  \item The private key is derived as $\sk = \SHA(\mk)$.
+  \item A typo check: $\SHA(\mk \ || \ \texttt{?})$ must start with a zero byte (``\texttt{?}'' is the byte \texttt{0x3F}).
+  \item The coins sit under a P2PKH output, using the uncompressed public key.
+\end{enumerate}
+
+So the whole path from the metal to the address takes four operations.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 7mm,
+  box/.style={draw=black,rounded corners=2pt,minimum height=9mm,inner sep=4pt,font=\small,fill=white},
+  op/.style={font=\scriptsize,color=muted},
+  arr/.style={-{Stealth[length=2.2mm]},thick,color=black}]
+  \node[box] (mk) {$\mk$};
+  \node[box,right=15mm of mk] (sk) {$\sk$};
+  \node[box,right=15mm of sk] (P) {$P = (x,y)$};
+  \node[box,right=15mm of P] (h) {$\SHA(P)$};
+  \node[box,right=20mm of h] (a) {address};
+  \draw[arr] (mk) -- node[op,above=1pt]{SHA256} (sk);
+  \draw[arr] (sk) -- node[op,above=1pt]{$\times G$} (P);
+  \draw[arr] (P) -- node[op,above=1pt]{SHA256} (h);
+  \draw[arr] (h) -- node[op,above=1pt]{RIPEMD160} (a);
+  \draw[-{Stealth[length=2.2mm]},thick,qred,dashed] (P.south) to[bend left=35]
+     node[below,font=\scriptsize,text=qred]{Shor} (sk.south);
+\end{tikzpicture}
+\label{fig:chain}
+\end{figure}
+
+% =====================================================================
+\section{The idea of ZK-based rescue protocols}
+% =====================================================================
+
+A cryptographically relevant quantum computer (CRQC) running Shor's algorithm can quickly turn a secp256k1 public key into its private key~\cite{roetteler17}. Every output whose public key is visible can then be stolen. Coins behind a hash, like P2PKH, are safe only while the public key stays hidden; the moment the owner spends, $P$ hits the mempool and the race is on. So anyone who did not migrate to post-quantum (PQ) addresses in time can't do it anymore after Q-day (at least not with a classical signature).
+
+A \emph{rescue protocol} is the escape option: a new spend path (enabled by a soft fork) that accepts \emph{something} other than a signature~\cite{delving-pq-p2pkh,zkposp}. What can that something be? It has to be a secret that:
+\begin{itemize}
+  \item the owner has,
+  \item is cryptographically tied to the frozen output, and
+  \item a CRQC \emph{cannot} derive from public data.
+\end{itemize}
+The EC private key fails the last requirement. But secrets that sit \emph{behind a hash} pass it: hash functions like SHA-256 lose only a square-root factor to Grover's algorithm, which we can call a nuisance, not a break. Examples are a BIP-32 seed, a BIP-39 mnemonic, or, as we will see, a Casascius minikey.
+
+The obvious rescue protocol could be ``just reveal the secret''. That doesn't work for a public network: the first node that sees a secret in the mempool can build its own transaction and outbid you.
+
+The less obvious protocol is commit/reveal: a user commits to the spend, waits for the commit to be buried, then reveals. It works, but it needs two transactions, a waiting period and careful rules about whose commitment wins.
+
+A zero-knowledge proof gets this done in one step: \emph{``I know a secret behind this output, and I authorise exactly this transaction''}, without leaking the secret.
+
+% =====================================================================
+\section{ZK proofs for P2PKH addresses}
+% =====================================================================
+
+Consider a generic P2PKH output. An address is formed as $\hash = \RMD(\SHA(P))$. The natural rescue relation is
+\[
+  \Rpkh = \bigl\{\, (\sk;\ \hash,\, \txh) \;:\;
+     P = [\sk]G \ \wedge\ \hash = \RMD(\SHA(P)) \,\bigr\},
+\]
+with the transaction digest $\txh$ as a public input that the proof is bound to (usually through the Fiat--Shamir transcript).
+
+\subsection{Where the cost hides}
+
+Proving hashes is fine (more or less). A SHA-256 compression is 64 rounds of 32-bit additions, rotations and boolean functions, and every serious prover has a well-tuned gadget for it. The trouble is usually $[\sk]G$. secp256k1 lives over a 256-bit prime field, while existing hash-based provers~\cite{stark} work over small fields (usually 31- or 64-bit). Every field multiplication on the curve has to be emulated with limbs, carries and range checks, which is much more complex than plain hashing.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{0.9\linewidth}{@{}Xrr@{}}
+\toprule
+Section of the trace & Rows & Share \\
+\midrule
+$[\sk]G$ & 576 & 73\% \\
+$P$ canonicity & 1 & - \\
+SHA-256 of the public key & 130 & 17\% \\
+RIPEMD-160 & 81 & 10\% \\
+\midrule
+Used rows (padded to 1024) & 788 & 100\% \\
+\bottomrule
+\end{tabularx}
+\caption{Costs of $\Rpkh$ in the hand-written Plonky3 STARK}
+\label{tab:anatomy}
+\end{table}
+
+\subsection{What it costs in practice}
+
+\Cref{tab:full} gives the cost of proving $\Rpkh$ with a hand-written Plonky3 STARK in zero-knowledge mode~\cite{pq-p2pkh-repo}.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}X c c c c@{}}
+\toprule
+Prover & Prove & Verify & Peak RSS & Proof size \\
+\midrule
+STARK   & 134 ms & 10.8 ms & 313 MB  & 128 KB \\
+\bottomrule
+\end{tabularx}
+\caption{Cost of the bare P2PKH relation $\Rpkh$ on an Apple M4 Pro, 48GB.}
+\label{tab:full}
+\end{table}
+
+
+% =====================================================================
+\section{When Casascius coins get a shortcut}
+\label{sec:shortcut}
+% =====================================================================
+
+A Casascius private key is not random: it is $\sk = \SHA(\mk)$. So here is the move: publish $\sk$ and prove only that you know its preimage.
+\[
+  \boxed{\;\Rmini = \bigl\{\, (\mk;\ \sk,\, \txh) \;:\; \sk = \SHA(\mk) \,\bigr\}\;}
+\]
+The witness is the minikey; $\sk$ and $\txh$ are public. Note that $\txh$ takes no part in the computation at all: it is there only to be absorbed into the proof's transcript, which is what binds the proof to one transaction. What is left inside the circuit is one SHA-256 compression.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=black,rounded corners=2pt,minimum height=8mm,inner sep=3pt,font=\scriptsize,fill=white},
+  arr/.style={-{Stealth[length=2mm]},thick,color=black},
+  zone/.style={rounded corners=4pt,inner sep=5pt}]
+  % mini
+  \node[font=\small\bfseries,anchor=west] at (-0.4,-1.9) {Minikey relation};
+  \node[box,fill=black!8] (m2) at (0,-3.1) {minikey};
+  \node[box] (s2) at (2.0,-3.1) {$\sk$};
+  \node[box] (p2) at (4.0,-3.1) {$P$};
+  \node[box] (h2) at (6.0,-3.1) {$\SHA(P)$};
+  \node[box,fill=orange!12] (a2) at (8.6,-3.1) {$\hash$};
+  \draw[arr] (m2)--(s2); \draw[arr] (s2)--(p2); \draw[arr] (p2)--(h2); \draw[arr] (h2)--(a2);
+  \begin{scope}[on background layer]
+    \node[zone,fill=zkblue!10,draw=zkblue,fit=(m2)(s2)] (zk2) {};
+    \node[zone,fill=green!5,draw=natgreen,dashed,fit=(p2)(a2)] (nat2) {};
+  \end{scope}
+  \node[font=\scriptsize,text=zkblue,anchor=north] at (1,-3.75) {in the circuit: 1 SHA-256 block};
+  \node[font=\scriptsize,text=natgreen,anchor=north] at (6.3,-3.75) {checked by nodes};
+\end{tikzpicture}
+\label{fig:split}
+\end{figure}
+The expensive in-circuit operations ($\times G$, the second SHA-256 and RIPEMD-160) become a plain computation that the verifier does in the clear.
+
+\subsection{Binding the proof to the transaction}
+\label{sec:binding}
+
+If the circuit only says ``I know a preimage of $\sk$'', what stops someone from copying the proof out of the mempool and attaching it to their own transaction? The answer is that the proof is not a bare proof but a \emph{signature of knowledge} on $\txh$.
+
+Hash-based proof systems are made non-interactive with the Fiat--Shamir transform: every verifier challenge is a hash of the transcript so far. If the public inputs, $\sk$ and $\txh$, are absorbed into that transcript before the first challenge, then a proof for one $\txh$ yields completely different challenges from a proof for another, and is useless there~\cite{faust-nm}. Changing a single bit of the transaction means proving again, and proving again means knowing the minikey. The circuit pays nothing for this: the binding costs one extra hash in the transcript, outside the trace.
+
+\subsection{How much entropy is left?}
+
+Publishing $\sk$ gives an attacker a cheap test (``does this candidate hash to $\sk$?''), but the full relation already gave them one (``does this candidate hash down to $\hash$?''). The search space is the same in both designs; only the cost per guess changes, by a constant factor.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Format & Free characters & Classical work & Grover (ideal) \\
+\midrule
+30 characters & 29 base58 & $\approx 2^{162}$ & $\approx 2^{81}$ \\
+22 characters (Series 1) & 21 base58 & $\approx 2^{115}$ & $\approx 2^{57}$ \\
+\bottomrule
+\end{tabular}
+\caption{The cost of recovering a minikey.}
+\label{tab:entropy}
+\end{table}
+
+The 30-character coins are comfortable. The 22-character Series~1 coins are the weak spot: an idealised $2^{57}$ Grover search is not a practical attack, but it is not the kind of margin cryptographers like to put in writing either. But again, this is a property of the coins, not of the rescue protocol.
+
+% =====================================================================
+\section{Mechanics}
+% =====================================================================
+
+Protocol steps:
+\begin{enumerate}
+  \item The owner peels the hologram and reads the minikey.
+  \item The owner builds a transaction that spends every UTXO on the coin's address to a fresh PQ output, and computes its digest $\txh$.
+  \item The owner computes $\sk = \SHA(\mk)$.
+  \item The owner runs the prover on witness $\mk$ and public $(\sk, \txh)$, and gets a proof $\pi$.
+  \item The witness of the rescue input carries $(\sk, \pi)$.
+  \item Every node does three cheap native checks and one proof verification:
+  \begin{enumerate}[label=(\alph*)]
+    \item check $0 < \sk < n$ and compute $P = [\sk]G$;
+    \item check $\RMD(\SHA(\texttt{04}\|P_x\|P_y))$ equals the $\hash$ of the spent output;
+    \item recompute $\txh$ from the transaction;
+    \item run $\mathsf{Verify}(\pi;\ \sk, \txh)$.
+\end{enumerate}
+\end{enumerate}
+
+% =====================================================================
+\section{Provers and benchmarks}
+\label{sec:bench}
+% =====================================================================
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}X c c c c c c@{}}
+\toprule
+Prover & Prove & Verify & Peak RSS & Proof size & Security & Speed-up \\
+\midrule
+STARK        & 11 ms   & 1.9 ms  & 22 MB   & 71 KB   & 100 & 12$\times$ \\
+\midrule
+VOLE-in-the-head, $\tau = 22$  & 5.0 ms  & 2.5 ms  & 5.8 MB  & 35.4 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 16$ & 6.5 ms & 4.2 ms & 8.8 MB & 26.3 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 11$ & 20.5 ms & 18.8 ms & 40 MB & 18.6 KB & 128 & -- \\
+\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 10}$} & \textbf{35.9 ms} & \textbf{33.1 ms} & \textbf{70 MB} & \textbf{17.0 KB} & \textbf{128} & \textbf{--} \\
+VOLE-in-the-head, $\tau = 8$   & 201 ms  & 203 ms  & 441 MB  & 14.0 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 6$   & 4.9 s  & 5.0 s  & 9.9 GB & 11.0 KB & 128 & -- \\
+\bottomrule
+\end{tabularx}
+\caption{Proving minikey relation $\Rmini$ on an Apple M4 Pro.}
+\label{tab:mini}
+\end{table}
+
+\section*{Acknowledgments}
+
+We thank Adam Back and Pavel Kravchenko for a valuable discussion.
+
+\bibliographystyle{alpha}
+\bibliography{references}
+
+\appendix
+
+\section{Why VOLE-in-the-head wins on minikey}
+\label{app:voleith}
+
+The VOLE-in-the-head prover follows FAEST v2~\cite{faest,faest-v2}: the prover commits to the witness bits with a single GGM tree split into $\tau$ vectors, turns them into a VOLE correlation over $\F_{2^{128}}$, and checks the circuit with QuickSilver.
+
+Once the statement is a single SHA-256 compression, the polylogarithmic proof of a STARK stops paying for itself: most of its 70\,KB are Merkle paths and FRI layers that do not shrink with the circuit. VOLE-in-the-head takes the opposite trade. Its proof is \emph{linear} in the number of committed witness bits, roughly $\tau$ bits of proof per witness bit plus at most $T_\mathrm{open}$ seeds (about 1.7\,KB) of tree openings, but for one block that is small. Four things make it smaller still.
+
+\begin{enumerate}
+  \item Degree-6 constraints. A plain QuickSilver circuit commits one bit per AND gate, 22.4\,K bits for one SHA-256 block. The prototype tracks every wire as a polynomial in the committed bits and commits a new bit only when a product would exceed degree~6: Ch and Maj stay uncommitted, and carries are re-expressed linearly after each committed sum. That halves the witness to 11.5\,K bits, and the proof with it (47.0\,KB at degree~3, 26.3\,KB at degree~6, both at $\tau = 16$).
+  \item The last rounds are free. Because $\sk$ is public, the final values of $a$ and $e$ are fixed by $\sk$ minus the IV. The last four rounds end in constraints against constants rather than in new commitments, and the final feed-forward addition costs nothing. This is a direct dividend of publishing the private key (\cref{sec:shortcut}).
+  \item FAEST parameters. $\tau = 16$ and $\tau = 11$ are the ``fast'' and ``small'' choices of FAEST-128, with 128-bit seeds: 128 bits of classical security and NIST category~1 against a quantum adversary. The STARK rows target 100 bits conjectured, so the comparison is, if anything, unfavourable to VOLE-in-the-head.
+  \item FAEST v2 commitment. All $\tau$ vectors share one GGM tree, so an opening reveals the common subtrees once and is capped at $T_\mathrm{open}$ seeds; the prover retries a counter until the opening fits. It also grinds: the top 8 bits of $\Delta$ must be zero, which costs about $2^8$ hashes, so the vectors only have to cover 120 bits and each holds $2^{120/\tau}$ leaves instead of $2^{128/\tau}$. The VOLE consistency check is FAEST v2's VOLEHash, and every PRG call is tweaked under a per-proof IV. Against the FAEST v1 layout this saves 0.4--0.7\,KB and makes the small settings 1.5--3.7$\times$ faster ($\tau = 10$: 58\,ms $\to$ 36\,ms; $\tau = 6$: 18\,s $\to$ 4.9\,s).
+\end{enumerate}
+
+Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 6.5\,ms, 4.2\,ms and 26.3\,KB, and with $\tau = 11$ 20.5\,ms, 18.8\,ms and 18.6\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{120/\tau}$: $\tau = 10$ gives 17.0\,KB at 36\,ms, $\tau = 8$ gives 14.0\,KB at 0.2\,s, and $\tau = 6$ only 11.0\,KB at 4.9\,s and 9.9\,GB of memory, so $\tau \approx 8$ is the practical floor.
+
+\begin{remarkbox}{Caveats}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Prototype.} Unaudited, no constant-time care.
+  \item \textbf{No formal proof for degree 6.} The VOLE consistency check is FAEST v2's VOLEHash, but the degree-$d$ QuickSilver variant was not given a security proof here. Degree 6 costs $\log_2 6$ bits in the Schwartz--Zippel term, which stays near $2^{-125}$.
+  \item \textbf{Linear proof size.} It wins for a one-block relation. On $\Rpkh$, with the curve multiplication and RIPEMD-160, the proof would grow with the circuit and the STARK stays the better choice.
+  \item \textbf{Verifier is not succinct.} It re-runs the circuit; for one block that is a few milliseconds.
+\end{itemize}
+\end{remarkbox}
+
+
+
+\end{document}

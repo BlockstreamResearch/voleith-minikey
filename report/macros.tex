@@ -1,0 +1,122 @@
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{float} 
+\floatplacement{figure}{H}
+\floatplacement{table}{H}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage[most]{tcolorbox}
+\usepackage{xurl}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=green!40!black,urlcolor=blue!60!black]{hyperref}
+\usepackage[capitalise,nameinlink]{cleveref}
+
+\setlist{noitemsep,topsep=2pt}
+
+% Placeholders
+\newcommand{\verify}[1]{\textcolor{red!70!black}{[\emph{verify:} #1]}}
+\newcommand{\todo}[1]{\textcolor{orange!80!black}{[\emph{todo:} #1]}}
+\newcommand{\keymsg}[1]{\noindent\textbf{Key message.} \emph{#1}\par\smallskip}
+% Short placeholder for a benchmark cell that is not measured yet.
+\newcommand{\tbd}{\textcolor{orange!80!black}{TBD}}
+
+% Boxes
+% Side remark: \begin{remarkbox}{Title} ... \end{remarkbox}
+\newtcolorbox{remarkbox}[1]{enhanced,breakable,colback=white,colframe=black!60,
+  boxrule=0.5pt,arc=1pt,fonttitle=\small\bfseries,fontupper=\small,
+  title={#1},left=4pt,right=4pt,top=3pt,bottom=3pt}
+% A rule that must not be broken.
+\newtcolorbox{warnbox}[1]{enhanced,colback=red!3,colframe=red!60!black,
+  boxrule=0.5pt,arc=1pt,fonttitle=\small\bfseries,fontupper=\small,
+  title={#1},left=4pt,right=4pt,top=3pt,bottom=3pt}
+% A paragraph still to be written.
+\newtcolorbox{todobox}{enhanced,colback=orange!4,colframe=orange!70!black,
+  boxrule=0.5pt,arc=1pt,fontupper=\small,left=4pt,right=4pt,top=3pt,bottom=3pt}
+
+% Theorem-like environments 
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\newtheorem{example}[definition]{Example}
+\theoremstyle{plain}
+\newtheorem{theorem}[definition]{Theorem}
+\newtheorem{lemma}[definition]{Lemma}
+\theoremstyle{remark}
+\newtheorem{remark}[definition]{Remark}
+
+% Notation
+\newcommand{\secpar}{\lambda}
+\newcommand{\F}{\mathbb{F}}
+\newcommand{\negl}{\mathsf{negl}}
+
+% Primitives
+\newcommand{\Hash}{\mathsf{H}}
+\newcommand{\SHA}{\mathsf{SHA256}}
+\newcommand{\RMD}{\mathsf{RIPEMD160}}
+\newcommand{\HASH}{\mathsf{HASH160}}
+
+% Keys and Bitcoin objects
+\newcommand{\sk}{\mathsf{sk}}
+\newcommand{\pk}{\mathsf{pk}}
+\newcommand{\mk}{\mathsf{minikey}}
+\newcommand{\txh}{\mathsf{dig}}
+\newcommand{\hash}{h_{160}}
+\newcommand{\Verify}{\mathsf{Verify}}
+
+% Proof systems
+\newcommand{\Rel}{\mathcal{R}}
+\newcommand{\Rfull}{\Rel_{\mathsf{full}}}
+\newcommand{\Rpkh}{\Rel_{\mathsf{P2PKH}}}
+\newcommand{\Rmini}{\Rel_{\mathsf{mini}}}
+\IfFileExists{udsserif.fd}{%
+  \DeclareMathAlphabet{\mathbbl}{U}{DSSerif}{m}{n}%
+}{%
+  \let\mathbbl\mathbf
+}
+\newcommand{\stmt}{\mathbbl{x}}
+\newcommand{\wit}{\mathbbl{w}}
+\newcommand{\Prover}{\mathsf{P}}
+\newcommand{\Verifier}{\mathsf{V}}
+\newcommand{\Ext}{\mathsf{Ext}}
+\newcommand{\Sim}{\mathsf{Sim}}
+\newcommand{\tr}{\mathsf{tr}}
+\newcommand{\A}{\mathcal{A}}
+
+% Bitcoin sign (U+20BF) for pdflatex: a B with two short strokes above and below.
+% Works in text and math: \btc, $5\,\btc$.
+\DeclareRobustCommand{\btcglyph}{%
+  \makebox[0pt][l]{\hspace{0.22em}\rule[0.66em]{0.055em}{0.13em}}%
+  \makebox[0pt][l]{\hspace{0.40em}\rule[0.66em]{0.055em}{0.13em}}%
+  \makebox[0pt][l]{\hspace{0.22em}\rule[-0.13em]{0.055em}{0.13em}}%
+  \makebox[0pt][l]{\hspace{0.40em}\rule[-0.13em]{0.055em}{0.13em}}%
+  B}
+\newcommand{\btc}{\ensuremath{\text{\btcglyph}}}
+
+% Diagram colours 
+\colorlet{zkblue}{blue!50!black}
+\colorlet{natgreen}{green!40!black}
+\colorlet{qred}{red!70!black}
+\colorlet{muted}{black!55}
+
+% \hologram: styled "Hologram" for the title.
+\definecolor{holoA}{HTML}{00C8FF}\definecolor{holoB}{HTML}{7B5CFF}
+\definecolor{holoC}{HTML}{FF4FD8}\definecolor{holoD}{HTML}{FFB347}
+\makeatletter
+\newcount\holo@n \newcount\holo@i
+\def\holo@grad#1{\holo@n=0 \holo@count#1\relax \holo@i=0 \holo@emit#1\relax}
+\def\holo@count#1{\ifx#1\relax\else\advance\holo@n1 \expandafter\holo@count\fi}
+\def\holo@emit#1{\ifx#1\relax\else
+  \advance\holo@i1
+  \edef\holo@p{\the\numexpr (300*(\holo@i-1))/(\holo@n-1)\relax}%
+  \ifnum\holo@p<100 \edef\holo@c{holoB!\holo@p!holoA}%
+  \else\ifnum\holo@p<200 \edef\holo@c{holoC!\the\numexpr\holo@p-100\relax!holoB}%
+  \else\edef\holo@c{holoD!\the\numexpr\holo@p-200\relax!holoC}\fi\fi
+  \textcolor{\holo@c}{#1}\expandafter\holo@emit\fi}
+\makeatother
+\DeclareRobustCommand{\hologram}{{\fontfamily{lmss}\bfseries\csname holo@grad\endcsname{Hologram}}}
