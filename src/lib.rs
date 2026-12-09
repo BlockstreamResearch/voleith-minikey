@@ -1,7 +1,7 @@
 //! VOLE-in-the-head zero-knowledge proof of knowledge of a Casascius
 //! minikey with `SHA256(minikey) = sk`
 //!
-//! Pipeline: tau GGM trees -> all-but-one vector commitments -> VOLE q = v + u*Delta over
+//! Pipeline: one GGM tree -> tau all-but-one vector commitments -> VOLE q = v + u*Delta over
 //! GF(2^128) -> VOLE consistency check (universal hash) -> QuickSilver-style batched
 //! check of degree-<=dmax constraints -> open all leaves but Delta.
 //!
@@ -44,12 +44,12 @@ use vole::*;
 /// the transcript, so a proof never verifies under other parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
-    /// Number of GGM trees; together they cover `128 - w_grind` bits of Delta. Time
+    /// Number of committed vectors (small VOLEs); together they cover `128 - w_grind` bits of Delta. Time
     /// against size: the prover expands about `tau * 2^((128 - w_grind)/tau)` leaves, while
     /// the proof grows linearly in `tau`.
     pub tau: usize,
     /// Grinding: the top `w_grind` bits of Delta must be zero.
-    /// The prover finds such a Delta with about `2^w_grind` hashes, and the trees shrink by `w_grind` bits.
+    /// The prover finds such a Delta with about `2^w_grind` hashes, and the vectors shrink by `w_grind` bits.
     pub w_grind: usize,
     /// Most seeds an opening may reveal. The prover rejects a Delta whose opening needs more.
     /// Lower means smaller proofs and more hashing; at most `128 - w_grind`.
@@ -63,16 +63,16 @@ pub struct Params {
 impl Params {
     /// Default grinding: 2^8 hashes, as in FAEST-128f.
     pub const W_GRIND: usize = 8;
-    /// Fastest of the 128-bit settings: 16 trees of 2^7-2^8 leaves (FAEST-128f-like).
+    /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
     pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, carry_cap: 3 };
-    /// Smaller proofs, slower: 11 trees of 2^10-2^11 leaves (FAEST-128s-like).
+    /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like).
     pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, t_open: 106, dmax: 6, carry_cap: 3 };
-    /// Numbers of trees with a benchmarked degree-6 setting, from the fastest prover and
-    /// largest proof to the slowest prover and smallest proof. Below 8 trees the prover
+    /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
+    /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
     /// needs seconds and gigabytes of memory.
     pub const TAUS: [usize; 6] = [22, 16, 11, 10, 8, 6];
 
-    /// The degree-6 setting with `tau` trees and the default grinding (any `tau` in `6..=120`).
+    /// The degree-6 setting with `tau` vectors and the default grinding (any `tau` in `6..=120`).
     /// `t_open` is tuned for [`Params::TAUS`]; other values of `tau` never reject an opening.
     pub const fn with_tau(tau: usize) -> Option<Params> {
         let t_open = match tau {
@@ -97,7 +97,7 @@ impl Params {
             && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
     }
 
-    /// Number of leaves of the largest GGM tree, as a power of two.
+    /// Number of leaves of the largest vector, as a power of two.
     pub fn max_tree_depth(&self) -> usize {
         (128 - self.w_grind).div_ceil(self.tau)
     }

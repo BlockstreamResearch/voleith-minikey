@@ -2,7 +2,7 @@
 //!
 //! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind[,t_open]] ...]`
 //! With no configuration: tau in {22, 16, 11, 10, 8} at degree 6, plus the degree-3
-//! circuit at tau 16 for reference. tau = 6 takes seconds and ~27 GB: ask for it with
+//! circuit at tau 16 for reference. tau = 6 takes seconds and ~10 GiB: ask for it with
 //! `bench 3 6,6,3`.
 
 use std::time::{Duration, Instant};
@@ -51,7 +51,7 @@ fn main() {
     println!("threads: {}", rayon::current_num_threads());
     println!("times are medians of {runs} runs after one warm-up; 128-bit target (FAEST-style parameters)");
     println!();
-    println!("| trees | leaves per tree | degree | committed bits | constraints | prove | verify | proof size |");
+    println!("| vectors | leaves per vector | degree | committed bits | constraints | prove | verify | proof size |");
     println!("|---|---|---|---|---|---|---|---|");
     let mut sk = [0u8; 32];
     for p in cfgs {
