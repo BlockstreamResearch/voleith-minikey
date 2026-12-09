@@ -111,19 +111,94 @@ impl MulAssign for F {
     }
 }
 
-/// Polynomial hash of a bit string given as 128-bit chunks: sum_c x_c r^(c+1).
-/// GF(2)-linear in the input bits.
-pub fn poly_hash(chunks: &[u128], r: F) -> F {
-    let mut acc = F::ZERO;
-    for &c in chunks.iter().rev() {
-        acc = (acc + F(c)) * r;
+/// Carry-less product of two 64-bit polynomials.
+#[inline(always)]
+fn clmul64(a: u64, b: u64) -> u128 {
+    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    {
+        // SAFETY: the `aes` target feature is enabled at compile time.
+        unsafe { std::arch::aarch64::vmull_p64(a, b) }
     }
-    acc
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::sync::LazyLock;
+        static CLMUL: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("pclmulqdq"));
+        if *CLMUL {
+            // SAFETY: the CPU supports PCLMULQDQ (checked above).
+            unsafe { clmul64_x86(a, b) }
+        } else {
+            clmul64_soft(a, b)
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "aes"))))]
+    {
+        clmul64_soft(a, b)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq,sse2")]
+unsafe fn clmul64_x86(a: u64, b: u64) -> u128 {
+    use std::arch::x86_64::*;
+    let p = _mm_clmulepi64_si128(_mm_set_epi64x(0, a as i64), _mm_set_epi64x(0, b as i64), 0x00);
+    // SAFETY: __m128i and u128 have the same size.
+    unsafe { std::mem::transmute(p) }
+}
+
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "aes"), allow(dead_code))]
+fn clmul64_soft(a: u64, b: u64) -> u128 {
+    let mut r = 0u128;
+    for i in 0..64 {
+        if (b >> i) & 1 == 1 {
+            r ^= (a as u128) << i;
+        }
+    }
+    r
+}
+
+/// Multiplication in GF(2^64) with the modulus x^64 + x^4 + x^3 + x + 1, bit i = coefficient of x^i.
+#[inline(always)]
+pub fn mul64(a: u64, b: u64) -> u64 {
+    let p = clmul64(a, b);
+    let (lo, hi) = (p as u64, (p >> 64) as u64);
+    // x^64 = x^4 + x^3 + x + 1; the overflow of hi * x^4 has at most 4 bits.
+    let fold = |h: u64| h ^ (h << 1) ^ (h << 3) ^ (h << 4);
+    let over = (hi >> 60) ^ (hi >> 61) ^ (hi >> 63);
+    lo ^ fold(hi) ^ fold(over)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Schoolbook GF(2^64) multiplication, bit by bit.
+    fn mul64_slow(a: u64, b: u64) -> u64 {
+        let (mut r, mut a) = (0u64, a);
+        for i in 0..64 {
+            if (b >> i) & 1 == 1 {
+                r ^= a;
+            }
+            let carry = a >> 63;
+            a <<= 1;
+            if carry == 1 {
+                a ^= 0x1b;
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn mul64_matches_slow() {
+        let mut x: u64 = 0x0123456789abcdef;
+        let mut y: u64 = 0xfedcba9876543210;
+        for _ in 0..1000 {
+            assert_eq!(mul64(x, y), mul64_slow(x, y));
+            assert_eq!(clmul64(x, y), clmul64_soft(x, y));
+            x = x.rotate_left(13) ^ y.wrapping_mul(3);
+            y = y.rotate_left(7) ^ x;
+        }
+        assert_eq!(mul64(u64::MAX, u64::MAX), mul64_slow(u64::MAX, u64::MAX));
+    }
+
     #[test]
     fn mul_matches_soft() {
         let mut x: u128 = 0x0123456789abcdef_fedcba9876543210;

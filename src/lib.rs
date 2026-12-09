@@ -35,7 +35,7 @@ pub use minikey::Error;
 
 use backends::*;
 use circuit::{minikey_relation, Ctx};
-use gf::{poly_hash, F};
+use gf::{mul64, F};
 use rand::Rng;
 use rayon::prelude::*;
 use vole::*;
@@ -134,8 +134,8 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
     assert!(p.dmax >= 2 && p.dmax <= DMAX);
     let m0 = l.div_ceil(128) * 128;
     let l1 = m0 + (p.dmax - 1) * 128;
-    let total = l1 + 256;
-    Layout { l, m0, l1, len: total, nw: total / 64, n_constraints }
+    let total = l1 + VOLE_CHECK_BITS;
+    Layout { l, m0, l1, len: total, nw: total.div_ceil(64), n_constraints }
 }
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
@@ -147,6 +147,7 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
 pub struct Proof {
     pub salt: [u8; 32],
     pub corrections: Vec<Vec<u64>>,
+    /// VOLE check of the committed string: 128 + 16 bits.
     pub u_tilde: [u128; 2],
     pub d: Vec<u64>,
     /// QuickSilver coefficients 1 to `dmax - 1`; the verifier recomputes coefficient 0.
@@ -167,7 +168,7 @@ impl Proof {
         let (l, len) = self.nbits;
         32
             + self.corrections.len() * len.div_ceil(8)
-            + 32
+            + VOLE_CHECK_BITS / 8
             + l.div_ceil(8)
             + 16 * self.a_tilde.len()
             + 16
@@ -189,7 +190,7 @@ impl Proof {
             put_bits(&mut out, c, len);
         }
         out.extend_from_slice(&self.u_tilde[0].to_le_bytes());
-        out.extend_from_slice(&self.u_tilde[1].to_le_bytes());
+        out.extend_from_slice(&(self.u_tilde[1] as u16).to_le_bytes());
         put_bits(&mut out, &self.d, l);
         for a in &self.a_tilde {
             out.extend_from_slice(&a.0.to_le_bytes());
@@ -217,7 +218,7 @@ impl Proof {
         let mut r = Reader(bytes);
         let salt = r.take(32)?.try_into().ok()?;
         let corrections = (1..p.tau).map(|_| r.bits(lay.len, lay.nw)).collect::<Option<Vec<_>>>()?;
-        let u_tilde = [r.u128()?, r.u128()?];
+        let u_tilde = [r.u128()?, u16::from_le_bytes(r.take(2)?.try_into().ok()?) as u128];
         let d = r.bits(lay.l, lay.l.div_ceil(64))?;
         let a_tilde = (1..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
         let delta = r.u128()?;
@@ -316,10 +317,51 @@ fn chunks(words: &[u64], from: usize, to: usize) -> Vec<u128> {
     (from / 128..to / 128).map(|c| words[2 * c] as u128 | (words[2 * c + 1] as u128) << 64).collect()
 }
 
-fn vole_hash(words: &[u64], lay: &Layout, r: &[F; 2]) -> [u128; 2] {
-    let x = chunks(words, 0, lay.l1);
-    let m = chunks(words, lay.l1, lay.len);
-    [poly_hash(&x, r[0]).0 ^ m[0], poly_hash(&x, r[1]).0 ^ m[1]]
+/// Output length of the VOLE check: 128 + B bits with B = 16.
+const VOLE_CHECK_BITS: usize = 128 + 16;
+
+/// The key of [`vole_hash`]: r_0..r_3, s in GF(2^128) and t in GF(2^64).
+struct VoleHashKey {
+    r: [F; 4],
+    s: F,
+    t: u64,
+}
+
+impl VoleHashKey {
+    fn new(c: &[u128]) -> Self {
+        VoleHashKey { r: [F(c[0]), F(c[1]), F(c[2]), F(c[3])], s: F(c[4]), t: c[5] as u64 }
+    }
+}
+
+/// FAEST v2 VOLEHash of one column: polynomial hashes over GF(2^128) and GF(2^64) of the first `l1` bits,
+/// mixed by a 2x2 matrix, truncated to 144 bits and masked by the last 144 bits of the column.
+/// The second output word holds 16 bits. GF(2)-linear, about 2^-144-almost universal for our input length.
+fn vole_hash(words: &[u64], lay: &Layout, key: &VoleHashKey) -> [u128; 2] {
+    let mut h0 = F::ZERO;
+    for c in chunks(words, 0, lay.l1) {
+        h0 = h0 * key.s + F(c);
+    }
+    let mut h1 = 0u64;
+    for &w in &words[..lay.l1 / 64] {
+        h1 = mul64(h1, key.t) ^ w;
+    }
+    let h1 = F(h1 as u128);
+    let h2 = key.r[0] * h0 + key.r[1] * h1;
+    let h3 = key.r[2] * h0 + key.r[3] * h1;
+    let m = chunks(words, lay.l1, lay.l1 + 128)[0];
+    let m16 = (words[lay.l1 / 64 + 2] & 0xffff) as u128;
+    [h2.0 ^ m, (h3.0 & 0xffff) ^ m16]
+}
+
+/// Clears the bits of `words` from `nbits` on, so that every VOLE string is exactly as long as its encoding.
+fn clear_tail(words: &mut [u64], nbits: usize) {
+    for (i, w) in words.iter_mut().enumerate() {
+        if 64 * i >= nbits {
+            *w = 0;
+        } else if 64 * (i + 1) > nbits {
+            *w &= (1u64 << (nbits % 64)) - 1;
+        }
+    }
 }
 
 fn hash_vtilde(vt: &[[u128; 2]]) -> [u8; 32] {
@@ -422,9 +464,16 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
         .collect();
     let coms: Vec<Vec<Com>> = trees.iter().map(|t| t.1.clone()).collect();
     let h_com = hash_coms(&coms);
-    let u = trees[0].2.clone();
-    let corrections: Vec<Vec<u64>> =
-        trees[1..].iter().map(|t| t.2.iter().zip(&u).map(|(a, b)| a ^ b).collect()).collect();
+    let mut u = trees[0].2.clone();
+    clear_tail(&mut u, lay.len);
+    let corrections: Vec<Vec<u64>> = trees[1..]
+        .iter()
+        .map(|t| {
+            let mut c: Vec<u64> = t.2.iter().zip(&u).map(|(a, b)| a ^ b).collect();
+            clear_tail(&mut c, lay.len);
+            c
+        })
+        .collect();
     let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.3.iter().cloned()).collect();
     pad_columns(&mut cols, lay.nw);
 
@@ -433,12 +482,11 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     for c in &corrections {
         tr.absorb_words(c);
     }
-    let r = tr.challenge(b"vole-hash", 2);
-    let r = [F(r[0]), F(r[1])];
+    let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
 
     // 2. VOLE consistency check.
-    let u_tilde = vole_hash(&u, &lay, &r);
-    let vt: Vec<[u128; 2]> = cols.par_iter().map(|c| vole_hash(c, &lay, &r)).collect();
+    let u_tilde = vole_hash(&u, &lay, &key);
+    let vt: Vec<[u128; 2]> = cols.par_iter().map(|c| vole_hash(c, &lay, &key)).collect();
     let h_v = hash_vtilde(&vt);
 
     // 3. Witness correction.
@@ -500,7 +548,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     let lay = layout(p, len, sk);
     let depths = p.depths();
     if pf.corrections.len() != p.tau - 1 || pf.paths.len() != p.tau || pf.a_tilde.len() != p.dmax - 1
-        || pf.hidden_coms.len() != p.tau
+        || pf.hidden_coms.len() != p.tau || pf.u_tilde[1] >> 16 != 0
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
         || pf.paths.iter().zip(&depths).any(|(pa, &k)| pa.len() != k)
     {
@@ -548,15 +596,14 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     for c in &pf.corrections {
         tr.absorb_words(c);
     }
-    let r = tr.challenge(b"vole-hash", 2);
-    let r = [F(r[0]), F(r[1])];
+    let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
 
     // VOLE consistency check: the verifier's tags, shifted by u_tilde where Delta has a 1.
     let vt: Vec<[u128; 2]> = cols
         .par_iter()
         .enumerate()
         .map(|(gb, c)| {
-            let mut h = vole_hash(c, &lay, &r);
+            let mut h = vole_hash(c, &lay, &key);
             if (delta >> gb) & 1 == 1 {
                 h[0] ^= pf.u_tilde[0];
                 h[1] ^= pf.u_tilde[1];

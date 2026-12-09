@@ -33,7 +33,7 @@ assert!(verify(&p, &statement, &proof));
 ## How it works
 
 1. **Commit.** The prover builds `tau` GGM trees with `2^(128/tau)` leaves each. It commits to every leaf with BLAKE3 and expands every leaf with AES-CTR. The trees give one VOLE over GF(2^128): for each committed bit `u_j` the prover holds `v_j`, and the verifier will hold `q_j = v_j + u_j * Delta`.
-2. **Consistency.** A masked universal hash shows that all trees carry the same random string.
+2. **Consistency.** FAEST v2's VOLEHash, a masked 144-bit universal hash, shows that all trees carry the same random string.
 3. **Witness.** The prover sends `witness XOR u`.
 4. **Constraints.** The SHA-256 constraints have degree at most `dmax`. A random challenge batches them into one polynomial identity in `Delta`.
 5. **Open.** `Delta` comes from the transcript. The parameters, `sk`, `msg` and the minikey length go into the transcript first. The prover opens every leaf except leaf `Delta_i` of each tree, and the verifier checks the identity.
@@ -80,11 +80,8 @@ RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
 ## Caveats
 
 - **Not audited.** The code has no constant-time care. The tests are not a soundness proof.
-- **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1. Two departures from FAEST have no proof here:
-  - the VOLE check uses a 256-bit masked polynomial hash instead of FAEST's VOLEHash,
-  - the constraint check goes up to degree 6. That costs `log2(6)` bits in the Schwartz-Zippel term, which stays near 2^-125.
-- **No FAEST v2 optimisations.** FAEST v2 shares one tree and grinds to shorten the
-  openings. Neither is here. They would save another 1 to 3 KB.
+- **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1. The VOLE check is FAEST v2's VOLEHash. One departure from FAEST has no proof here: the constraint check goes up to degree 6. That costs `log2(6)` bits in the Schwartz-Zippel term, which stays near 2^-125.
+- **No FAEST v2 optimisations.** FAEST v2 shares one tree and grinds to shorten the openings. Neither is here. They would save another 1 to 3 KB.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 

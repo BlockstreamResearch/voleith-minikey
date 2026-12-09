@@ -29,7 +29,8 @@ fn prg2(seed: &Seed) -> (Seed, Seed) {
 /// has its top bit set so it never collides with the GGM constants).
 pub fn expand_leaf(seed: &Seed, out: &mut [u64]) {
     let c = Aes128::new(GenericArray::from_slice(seed));
-    let nblk = out.len() / 2;
+    // `out` may hold an odd number of words: the last block fills half a pair.
+    let nblk = out.len().div_ceil(2);
     let mut blocks: Vec<GenericArray<u8, aes::cipher::consts::U16>> = (0..nblk)
         .map(|j| {
             let ctr: u128 = (1u128 << 127) | j as u128;
@@ -37,9 +38,8 @@ pub fn expand_leaf(seed: &Seed, out: &mut [u64]) {
         })
         .collect();
     c.encrypt_blocks(&mut blocks);
-    for (j, b) in blocks.iter().enumerate() {
-        out[2 * j] = u64::from_le_bytes(b[0..8].try_into().unwrap());
-        out[2 * j + 1] = u64::from_le_bytes(b[8..16].try_into().unwrap());
+    for (w, x) in out.iter_mut().zip(blocks.iter().flat_map(|b| b.chunks(8))) {
+        *w = u64::from_le_bytes(x.try_into().unwrap());
     }
 }
 

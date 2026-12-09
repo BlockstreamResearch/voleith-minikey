@@ -151,7 +151,9 @@ fn tampered_proofs_are_rejected() {
     let tamper: Vec<(&str, Box<dyn Fn(&mut Proof)>)> = vec![
         ("salt", Box::new(|q| q.salt[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
-        ("VOLE check u", Box::new(|q| q.u_tilde[1] ^= 1)),
+        ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
+        ("VOLE check u, last 16 bits", Box::new(|q| q.u_tilde[1] ^= 1)),
+        ("VOLE check u, out of range", Box::new(|q| q.u_tilde[1] ^= 1 << 16)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
         ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
         ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
@@ -214,4 +216,13 @@ fn grinding() {
         let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
         assert!(verify(&p, &st, &back));
     }
+}
+
+/// The last 16 bits of the VOLE check are masked by random committed bits, so they are not constant.
+#[test]
+fn vole_check_is_fully_masked() {
+    let p = Params::FAST;
+    let tails: Vec<u128> = (0..4).map(|_| prove(&p, WIKI, &[1; 32]).unwrap().1.u_tilde[1]).collect();
+    assert!(tails.iter().any(|&t| t != 0), "{tails:?}");
+    assert!(tails.windows(2).any(|w| w[0] != w[1]), "{tails:?}");
 }
