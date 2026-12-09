@@ -141,14 +141,18 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
 /// [`Proof::from_bytes`] to move it around.
 #[derive(Clone, Debug)]
+///
+/// The proof carries the last challenge `delta` instead of what the verifier can recompute.
+/// The verifier rebuilds the transcript and accepts only if it leads back to `delta`.
 pub struct Proof {
     pub salt: [u8; 32],
-    pub h_com: [u8; 32],
     pub corrections: Vec<Vec<u64>>,
     pub u_tilde: [u128; 2],
-    pub h_v: [u8; 32],
     pub d: Vec<u64>,
+    /// QuickSilver coefficients 1 to `dmax - 1`; the verifier recomputes coefficient 0.
     pub a_tilde: Vec<F>,
+    /// The Delta challenge.
+    pub delta: u128,
     /// Grinding counter
     pub ctr: u32,
     pub paths: Vec<Vec<Seed>>,
@@ -161,12 +165,12 @@ impl Proof {
     /// Serialized size in bytes (bit strings packed to their exact length).
     pub fn size(&self) -> usize {
         let (l, len) = self.nbits;
-        32 + 32
+        32
             + self.corrections.len() * len.div_ceil(8)
-            + 32
             + 32
             + l.div_ceil(8)
             + 16 * self.a_tilde.len()
+            + 16
             + 4
             + 16 * self.paths.iter().map(|p| p.len()).sum::<usize>()
             + 32 * self.hidden_coms.len()
@@ -181,17 +185,16 @@ impl Proof {
         let (l, len) = self.nbits;
         let mut out = Vec::with_capacity(self.size());
         out.extend_from_slice(&self.salt);
-        out.extend_from_slice(&self.h_com);
         for c in &self.corrections {
             put_bits(&mut out, c, len);
         }
         out.extend_from_slice(&self.u_tilde[0].to_le_bytes());
         out.extend_from_slice(&self.u_tilde[1].to_le_bytes());
-        out.extend_from_slice(&self.h_v);
         put_bits(&mut out, &self.d, l);
         for a in &self.a_tilde {
             out.extend_from_slice(&a.0.to_le_bytes());
         }
+        out.extend_from_slice(&self.delta.to_le_bytes());
         out.extend_from_slice(&self.ctr.to_le_bytes());
         for path in &self.paths {
             for s in path {
@@ -213,12 +216,11 @@ impl Proof {
         let lay = layout(p, st.minikey_len, &st.sk);
         let mut r = Reader(bytes);
         let salt = r.take(32)?.try_into().ok()?;
-        let h_com = r.take(32)?.try_into().ok()?;
         let corrections = (1..p.tau).map(|_| r.bits(lay.len, lay.nw)).collect::<Option<Vec<_>>>()?;
         let u_tilde = [r.u128()?, r.u128()?];
-        let h_v = r.take(32)?.try_into().ok()?;
         let d = r.bits(lay.l, lay.l.div_ceil(64))?;
-        let a_tilde = (0..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
+        let a_tilde = (1..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
+        let delta = r.u128()?;
         let ctr = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
         let paths = p.depths()
             .iter()
@@ -228,7 +230,7 @@ impl Proof {
         if !r.0.is_empty() {
             return None;
         }
-        Some(Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, ctr, paths, hidden_coms, nbits: (lay.l, lay.len) })
+        Some(Proof { salt, corrections, u_tilde, d, a_tilde, delta, ctr, paths, hidden_coms, nbits: (lay.l, lay.len) })
     }
 }
 
@@ -485,7 +487,8 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let ds = deltas(&depths, delta);
     let paths = (0..p.tau).map(|i| ggm_open(&trees[i].0, depths[i], ds[i])).collect();
     let hidden_coms = (0..p.tau).map(|i| coms[i][ds[i]]).collect();
-    Proof { salt, h_com, corrections, u_tilde, h_v, d, a_tilde, ctr, paths, hidden_coms, nbits: (lay.l, lay.len) }
+    let a_tilde = a_tilde[1..].to_vec();
+    Proof { salt, corrections, u_tilde, d, a_tilde, delta, ctr, paths, hidden_coms, nbits: (lay.l, lay.len) }
 }
 
 /// Verifies a proof of the statement under the parameters `p`.
@@ -496,29 +499,14 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     let (sk, msg, len) = (&st.sk, &st.msg, st.minikey_len);
     let lay = layout(p, len, sk);
     let depths = p.depths();
-    if pf.corrections.len() != p.tau - 1 || pf.paths.len() != p.tau || pf.a_tilde.len() != p.dmax
+    if pf.corrections.len() != p.tau - 1 || pf.paths.len() != p.tau || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
         || pf.paths.iter().zip(&depths).any(|(pa, &k)| pa.len() != k)
     {
         return false;
     }
-    let mut tr = Transcript::new(p, len, sk, msg, &pf.salt);
-    tr.absorb(&pf.h_com);
-    for c in &pf.corrections {
-        tr.absorb_words(c);
-    }
-    let r = tr.challenge(b"vole-hash", 2);
-    let r = [F(r[0]), F(r[1])];
-    tr.absorb(&pf.u_tilde[0].to_le_bytes());
-    tr.absorb(&pf.u_tilde[1].to_le_bytes());
-    tr.absorb(&pf.h_v);
-    tr.absorb_words(&pf.d);
-    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
-    for a in &pf.a_tilde {
-        tr.absorb(&a.0.to_le_bytes());
-    }
-    let delta = tr.delta(pf.ctr);
+    let delta = pf.delta;
     if !ground(p, delta) {
         return false;
     }
@@ -552,13 +540,18 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         })
         .collect();
     let coms: Vec<Vec<Com>> = per_tree.iter().map(|t| t.0.clone()).collect();
-    if hash_coms(&coms) != pf.h_com {
-        return false;
-    }
     let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
     pad_columns(&mut cols, lay.nw);
 
-    // VOLE consistency check.
+    let mut tr = Transcript::new(p, len, sk, msg, &pf.salt);
+    tr.absorb(&hash_coms(&coms));
+    for c in &pf.corrections {
+        tr.absorb_words(c);
+    }
+    let r = tr.challenge(b"vole-hash", 2);
+    let r = [F(r[0]), F(r[1])];
+
+    // VOLE consistency check: the verifier's tags, shifted by u_tilde where Delta has a 1.
     let vt: Vec<[u128; 2]> = cols
         .par_iter()
         .enumerate()
@@ -571,11 +564,13 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
             h
         })
         .collect();
-    if hash_vtilde(&vt) != pf.h_v {
-        return false;
-    }
+    tr.absorb(&pf.u_tilde[0].to_le_bytes());
+    tr.absorb(&pf.u_tilde[1].to_le_bytes());
+    tr.absorb(&hash_vtilde(&vt));
+    tr.absorb_words(&pf.d);
+    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
 
-    // Constraint check.
+    // Constraint check: recompute the coefficient a_0 that makes the identity hold.
     let rows = columns_to_rows(&cols, lay.l1);
     let dl = F(delta);
     let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
@@ -589,13 +584,18 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         carry_cap: p.carry_cap,
     };
     minikey_relation(&mut ctx, &[], len, sk);
-    let mut lhs = ctx.core.acc;
+    let mut a0 = ctx.core.acc;
     for j in 0..p.dmax - 1 {
-        lhs += delta_pow[j] * mask_elem(&rows, lay.m0 + 128 * j);
+        a0 += delta_pow[j] * mask_elem(&rows, lay.m0 + 128 * j);
     }
-    let mut rhs = F::ZERO;
     for (m, a) in pf.a_tilde.iter().enumerate() {
-        rhs += *a * delta_pow[m];
+        a0 += *a * delta_pow[m + 1];
     }
-    lhs == rhs
+
+    // The transcript must lead back to Delta.
+    tr.absorb(&a0.0.to_le_bytes());
+    for a in &pf.a_tilde {
+        tr.absorb(&a.0.to_le_bytes());
+    }
+    tr.delta(pf.ctr) == delta
 }

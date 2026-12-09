@@ -150,12 +150,12 @@ fn tampered_proofs_are_rejected() {
     let (st, pf) = prove(&p, WIKI, &msg).unwrap();
     let tamper: Vec<(&str, Box<dyn Fn(&mut Proof)>)> = vec![
         ("salt", Box::new(|q| q.salt[0] ^= 1)),
-        ("leaf commitment hash", Box::new(|q| q.h_com[5] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
         ("VOLE check u", Box::new(|q| q.u_tilde[1] ^= 1)),
-        ("VOLE check V", Box::new(|q| q.h_v[0] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
         ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
+        ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
+        ("Delta, grinding bits", Box::new(|q| q.delta ^= 1 << 127)),
         ("grinding counter", Box::new(|q| q.ctr ^= 1)),
         ("co-path seed", Box::new(|q| q.paths[4][2][0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
