@@ -148,7 +148,8 @@ fn tampered_proofs_are_rejected() {
     let p = Params::FAST;
     let msg = [7u8; 32];
     let (st, pf) = prove(&p, WIKI, &msg).unwrap();
-    let tamper: Vec<(&str, Box<dyn Fn(&mut Proof)>)> = vec![
+    type Tamper = Box<dyn Fn(&mut Proof)>;
+    let tamper: Vec<(&str, Tamper)> = vec![
         ("IV", Box::new(|q| q.iv_pre[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),

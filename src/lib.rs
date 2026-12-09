@@ -251,7 +251,7 @@ fn put_bits(out: &mut Vec<u8>, words: &[u64], nbits: usize) {
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let nb = nbits.div_ceil(8);
     out.extend_from_slice(&bytes[..nb]);
-    if nbits % 8 != 0 {
+    if !nbits.is_multiple_of(8) {
         let last = out.len() - 1;
         out[last] &= (1u8 << (nbits % 8)) - 1;
     }
@@ -273,7 +273,7 @@ impl<'a> Reader<'a> {
     /// A bit string of `nbits` bits into `nw` words; padding bits must be zero.
     fn bits(&mut self, nbits: usize, nw: usize) -> Option<Vec<u64>> {
         let b = self.take(nbits.div_ceil(8))?;
-        if nbits % 8 != 0 && b[b.len() - 1] >> (nbits % 8) != 0 {
+        if !nbits.is_multiple_of(8) && b[b.len() - 1] >> (nbits % 8) != 0 {
             return None;
         }
         let mut w = vec![0u64; nw];
@@ -462,6 +462,9 @@ pub fn prove_with_witness(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 
     prove_with(p, minikey, sk, msg, w, nc)
 }
 
+/// Per vector: the leaf commitments, its random string u and its VOLE columns.
+type VectorVole = (Vec<Com>, Vec<u64>, Vec<Vec<u64>>);
+
 fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
     let len = minikey.len();
     let lay = layout_from(p, w.len(), nc);
@@ -476,7 +479,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
 
     // 1. One GGM tree, leaf commitments, small VOLEs.
     let tree = bavc.expand(root, &iv);
-    let trees: Vec<(Vec<Com>, Vec<u64>, Vec<Vec<u64>>)> = (0..p.tau)
+    let trees: Vec<VectorVole> = (0..p.tau)
         .into_par_iter()
         .map(|i| {
             let k = bavc.depth(i);
@@ -666,8 +669,8 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     };
     minikey_relation(&mut ctx, &[], len, sk);
     let mut a0 = ctx.core.acc;
-    for j in 0..p.dmax - 1 {
-        a0 += delta_pow[j] * mask_elem(&rows, lay.m0 + 128 * j);
+    for (j, &dp) in delta_pow.iter().take(p.dmax - 1).enumerate() {
+        a0 += dp * mask_elem(&rows, lay.m0 + 128 * j);
     }
     for (m, a) in pf.a_tilde.iter().enumerate() {
         a0 += *a * delta_pow[m + 1];
