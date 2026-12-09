@@ -1,0 +1,27 @@
+[package]
+name = "voleith-minikey"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Experimental VOLE-in-the-head proof of knowledge of a Casascius minikey preimage: sk = SHA256(minikey)"
+repository = "https://github.com/BlockstreamResearch/voleith-minikey"
+publish = false
+
+[dependencies]
+aes = "0.8"
+blake3 = "1"
+rayon = "1"
+rand = "0.10"
+sha2 = "0.10"
+
+[[bin]]
+name = "bench"
+path = "src/bin/bench.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+[profile.dev]
+opt-level = 1

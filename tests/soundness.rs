@@ -1,0 +1,201 @@
+//! Completeness, binding and soundness checks of the VOLE-in-the-head prover.
+
+use voleith_minikey::circuit::{minikey_relation, Core, Ctx};
+use voleith_minikey::minikey::{derive_sk, test_minikey};
+use voleith_minikey::{prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
+
+const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+const PARAMS: [Params; 2] = [Params::FAST, Params::SMALL];
+
+fn sk_of(m: &[u8]) -> [u8; 32] {
+    derive_sk(m).unwrap()
+}
+
+#[test]
+fn circuit_matches_reference() {
+    for len in [30, 22] {
+        for seed in 0..20 {
+            let mk = test_minikey(len, seed);
+            let (_, _, ok) = witness(&Params::FAST, &mk, len, &sk_of(&mk));
+            assert!(ok, "circuit rejects an honest minikey");
+            let mut sk = sk_of(&mk);
+            sk[seed as usize % 32] ^= 1 << (seed % 8);
+            assert!(!witness(&Params::FAST, &mk, len, &sk).2, "circuit accepts a wrong sk");
+        }
+    }
+}
+
+#[test]
+fn honest_proofs_verify() {
+    for p in PARAMS {
+        for mk in [WIKI.to_vec(), test_minikey(22, 3)] {
+            let msg = [0x42u8; 32];
+            let (st, pf) = prove(&p, &mk, &msg).unwrap();
+            assert_eq!(st, Statement { sk: sk_of(&mk), msg, minikey_len: mk.len() });
+            assert!(verify(&p, &st, &pf), "{p:?}, length {}", mk.len());
+        }
+    }
+}
+
+#[test]
+fn proof_is_bound_to_statement() {
+    for p in PARAMS {
+        let msg = [0x42u8; 32];
+        let (st, pf) = prove(&p, WIKI, &msg).unwrap();
+        for i in [0, 17, 31] {
+            let mut s = st;
+            s.msg[i] ^= 0x01;
+            assert!(!verify(&p, &s, &pf), "accepted for another msg");
+            let mut s = st;
+            s.sk[i] ^= 0x80;
+            assert!(!verify(&p, &s, &pf), "accepted for another sk");
+        }
+        assert!(!verify(&p, &Statement { minikey_len: 22, ..st }, &pf), "accepted for another length");
+        assert!(!verify(&p, &Statement { minikey_len: 31, ..st }, &pf), "accepted for an invalid length");
+        // A different minikey proves its own sk, not this one.
+        let other = test_minikey(30, 9);
+        let (_, pf2) = prove(&p, &other, &msg).unwrap();
+        assert!(!verify(&p, &st, &pf2));
+        // Another parameter set does not accept it.
+        let q = if p.tau == 16 { Params::SMALL } else { Params::FAST };
+        assert!(!verify(&q, &st, &pf));
+    }
+}
+
+#[test]
+fn prover_refuses_bad_inputs() {
+    assert_eq!(prove(&Params::FAST, b"S123", &[0; 32]).unwrap_err(), Error::BadLength(4));
+}
+
+/// Evaluates the constraints on a given assignment of the committed bits.
+struct Check<'a> {
+    w: &'a [bool],
+    next: usize,
+    violated: usize,
+}
+impl Core for Check<'_> {
+    type P = (u8, bool);
+    fn deg(&self, p: &Self::P) -> usize { p.0 as usize }
+    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
+    fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
+    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0 + b.0, a.1 & b.1) }
+    fn input(&mut self, _: bool) -> Self::P {
+        self.next += 1;
+        (1, self.w[self.next - 1])
+    }
+    fn commit(&mut self, a: &Self::P) -> Self::P {
+        let n = self.input(false);
+        if n.1 != a.1 { self.violated += 1; }
+        n
+    }
+    fn assert_zero(&mut self, a: &Self::P) {
+        if a.1 { self.violated += 1; }
+    }
+}
+
+fn violations(p: &Params, w: &[bool], sk: &[u8; 32]) -> usize {
+    let mut ctx = Ctx { core: Check { w, next: 0, violated: 0 }, dmax: p.dmax, carry_cap: p.carry_cap };
+    minikey_relation(&mut ctx, &[], 30, sk);
+    assert_eq!(ctx.core.next, w.len());
+    ctx.core.violated
+}
+
+/// Every committed bit is constrained: flipping any one of them breaks a constraint
+/// (for a minikey bit, the output constraints).
+#[test]
+fn every_committed_bit_is_constrained() {
+    for p in PARAMS {
+        let sk = sk_of(WIKI);
+        let (w, _, ok) = witness(&p, WIKI, 30, &sk);
+        assert!(ok);
+        assert_eq!(violations(&p, &w, &sk), 0);
+        for j in 0..w.len() {
+            let mut bad = w.clone();
+            bad[j] ^= true;
+            assert!(violations(&p, &bad, &sk) > 0, "bit {j} of {} is unconstrained ({p:?})", w.len());
+        }
+    }
+}
+
+/// The verifier rejects proofs made from unsatisfying assignments (sampled bits).
+#[test]
+fn cheating_witness_is_rejected() {
+    let msg = [3u8; 32];
+    for p in PARAMS {
+        let sk = sk_of(WIKI);
+        let (w, _, _) = witness(&p, WIKI, 30, &sk);
+        let n = w.len();
+        let mut picks = vec![0, 1, 239, 240, n / 2, n - 2, n - 1];
+        let mut state = 12345u64;
+        for _ in 0..25 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            picks.push((state >> 33) as usize % n);
+        }
+        let st = Statement { sk, msg, minikey_len: 30 };
+        let honest = prove_with_witness(&p, WIKI, &sk, &msg, w.clone());
+        assert!(verify(&p, &st, &honest));
+        for j in picks {
+            let mut bad = w.clone();
+            bad[j] ^= true;
+            let pf = prove_with_witness(&p, WIKI, &sk, &msg, bad);
+            assert!(!verify(&p, &st, &pf), "flipped bit {j} accepted");
+        }
+    }
+}
+
+#[test]
+fn tampered_proofs_are_rejected() {
+    let p = Params::FAST;
+    let msg = [7u8; 32];
+    let (st, pf) = prove(&p, WIKI, &msg).unwrap();
+    let tamper: Vec<(&str, Box<dyn Fn(&mut Proof)>)> = vec![
+        ("salt", Box::new(|q| q.salt[0] ^= 1)),
+        ("leaf commitment hash", Box::new(|q| q.h_com[5] ^= 1)),
+        ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
+        ("VOLE check u", Box::new(|q| q.u_tilde[1] ^= 1)),
+        ("VOLE check V", Box::new(|q| q.h_v[0] ^= 1)),
+        ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
+        ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
+        ("co-path seed", Box::new(|q| q.paths[4][2][0] ^= 1)),
+        ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
+        ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
+        ("missing co-path seed", Box::new(|q| { q.paths[0].pop(); })),
+    ];
+    for (what, f) in tamper {
+        let mut q = pf.clone();
+        f(&mut q);
+        assert!(!verify(&p, &st, &q), "tampered {what} accepted");
+    }
+}
+
+#[test]
+fn serialisation_round_trip() {
+    for p in PARAMS {
+        let msg = [9u8; 32];
+        let (st, pf) = prove(&p, WIKI, &msg).unwrap();
+        let bytes = pf.to_bytes();
+        assert_eq!(bytes.len(), pf.size());
+        let back = Proof::from_bytes(&p, &st, &bytes).unwrap();
+        assert!(verify(&p, &st, &back));
+        assert!(Proof::from_bytes(&p, &st, &bytes[..bytes.len() - 1]).is_none());
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(Proof::from_bytes(&p, &st, &longer).is_none());
+    }
+}
+
+#[test]
+fn parameter_selection() {
+    assert_eq!(Params::with_tau(16), Some(Params::FAST));
+    assert_eq!(Params::with_tau(11), Some(Params::SMALL));
+    for tau in Params::TAUS {
+        assert!(Params::with_tau(tau).is_some());
+    }
+    assert_eq!(Params::with_tau(5), None);
+    assert_eq!(Params::FAST.max_tree_depth(), 8);
+    assert_eq!(Params::SMALL.max_tree_depth(), 12);
+    // Invalid parameters never verify.
+    let (st, pf) = prove(&Params::FAST, WIKI, &[0; 32]).unwrap();
+    assert!(!verify(&Params { dmax: 7, ..Params::FAST }, &st, &pf));
+    assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
+}
