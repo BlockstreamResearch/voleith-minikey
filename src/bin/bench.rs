@@ -27,8 +27,9 @@ fn main() {
         .skip(2)
         .filter_map(|s| {
             let v: Vec<usize> = s.split(',').filter_map(|x| x.parse().ok()).collect();
-            let w_grind = v.get(3).copied().unwrap_or(Params::W_GRIND);
-            let tuned = Params::with_tau(*v.first()?).filter(|_| w_grind == Params::W_GRIND);
+            let tuned = Params::with_tau(*v.first()?);
+            let w_grind = v.get(3).copied().unwrap_or(tuned.map_or(Params::W_GRIND, |q| q.w_grind));
+            let tuned = tuned.filter(|q| q.w_grind == w_grind);
             let t_open = v.get(4).copied().unwrap_or(tuned.map_or(128 - w_grind.min(128), |q| q.t_open));
             let p = (3..=5)
                 .contains(&v.len())

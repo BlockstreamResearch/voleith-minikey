@@ -67,36 +67,37 @@ pub struct Params {
 }
 
 impl Params {
-    /// Default grinding: 2^8 hashes, as in FAEST-128f.
+    /// Default grinding: 2^8 hashes, as in FAEST-128f. Smaller `tau` grind more, see [`Params::with_tau`].
     pub const W_GRIND: usize = 8;
     /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
     pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, carry_cap: 3, crt: true };
-    /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like).
-    pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, t_open: 106, dmax: 6, carry_cap: 3, crt: true };
+    /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like), 12 grinding bits.
+    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, carry_cap: 3, crt: true };
     /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
     /// needs a tenth of a second or more.
     pub const TAUS: [usize; 7] = [22, 16, 11, 10, 8, 7, 6];
 
-    /// The degree-6 setting with `tau` vectors and the default grinding (any `tau` in `6..=120`),
-    /// with CRT whenever `tau` allows it.
-    /// `t_open` is tuned for [`Params::TAUS`]; other values of `tau` never reject an opening.
+    /// The degree-6 setting with `tau` vectors (any `tau` in `6..=120`), with CRT whenever `tau` allows it.
+    /// For [`Params::TAUS`], `w_grind` and `t_open` are tuned: smaller `tau` grind more, which halves the
+    /// vectors per extra bit, and `t_open` is about the median opening, so grinding retries twice on average.
+    /// Other values of `tau` use the default grinding and never reject an opening.
     pub fn with_tau(tau: usize) -> Option<Params> {
-        let t_open = match tau {
-            22 => 104,
-            16 => 110,
-            11 => 106,
-            10 => 107,
-            7 => 110,
-            8 => 109,
-            6 => 111,
-            _ => 128 - Self::W_GRIND,
+        let (w_grind, t_open) = match tau {
+            22 => (8, 104),
+            16 => (8, 110),
+            11 => (12, 108),
+            10 => (12, 109),
+            8 => (16, 106),
+            7 => (16, 107),
+            6 => (20, 104),
+            _ => (Self::W_GRIND, 128 - Self::W_GRIND),
         };
-        let p = Params { tau, w_grind: Self::W_GRIND, t_open, dmax: 6, carry_cap: 3, crt: false };
+        let p = Params { tau, w_grind, t_open, dmax: 6, carry_cap: 3, crt: false };
         if !p.is_valid() {
             return None;
         }
-        Some(Params { crt: Self::crt_supported(tau, Self::W_GRIND), ..p })
+        Some(Params { crt: Self::crt_supported(tau, w_grind), ..p })
     }
 
     /// Whether `tau` vectors and `w_grind` grinding bits allow the CRT construction.
