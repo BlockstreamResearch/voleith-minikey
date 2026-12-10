@@ -43,7 +43,9 @@ pub struct ProverCore<'a, const N: usize> {
     pub v: &'a [F],
     pub next: usize,
     pub dmax: usize,
-    pub chi: F,
+    /// One random coefficient per constraint: the constraints are combined as sum r_k * c_k.
+    pub r: &'a [F],
+    pub k: usize,
     /// QuickSilver coefficients 0 to `dmax - 1`.
     pub acc: [F; N],
 }
@@ -92,10 +94,10 @@ impl<'a, const N: usize> Core for ProverCore<'a, N> {
     }
     fn assert_zero(&mut self, a: &Poly<N>) {
         let s = self.dmax - a.d as usize;
-
-        for m in 0..self.dmax {
-            let coef = if m >= s { a.c[m - s] } else { F::ZERO };
-            self.acc[m] = self.acc[m] * self.chi + coef;
+        let r = self.r[self.k];
+        self.k += 1;
+        for m in s..self.dmax {
+            self.acc[m] += r * a.c[m - s];
         }
     }
 }
@@ -105,7 +107,8 @@ pub struct VerifierCore<'a> {
     pub q: &'a [F],
     pub next: usize,
     pub dmax: usize,
-    pub chi: F,
+    pub r: &'a [F],
+    pub k: usize,
     pub delta_pow: [F; DMAX + 1],
     pub acc: F,
 }
@@ -135,6 +138,7 @@ impl<'a> Core for VerifierCore<'a> {
         n
     }
     fn assert_zero(&mut self, a: &Self::P) {
-        self.acc = self.acc * self.chi + a.1 * self.delta_pow[self.dmax - a.0 as usize];
+        self.acc += self.r[self.k] * a.1 * self.delta_pow[self.dmax - a.0 as usize];
+        self.k += 1;
     }
 }

@@ -561,9 +561,15 @@ fn deltas(bavc: &Bavc, delta: u128) -> Vec<usize> {
         .collect()
 }
 
+/// Independent random coefficients for the constraints. Powers of one challenge would let a false
+/// constraint pass with probability n / 2^128; a random linear combination keeps it at 2^-128.
+fn quicksilver_coeffs(tr: &mut Transcript, n: usize) -> Vec<F> {
+    tr.challenge(b"quicksilver", n).into_iter().map(F).collect()
+}
+
 /// Runs the prover's side of the constraint check: the `dmax` QuickSilver coefficients.
-fn constraint_sums<const N: usize>(p: &Params, w: &[bool], v: &[F], chi: F, minikey: &[u8], len: usize, sk: &[u8; 32]) -> Vec<F> {
-    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, chi, acc: [F::ZERO; N] };
+fn constraint_sums<const N: usize>(p: &Params, w: &[bool], v: &[F], r: &[F], minikey: &[u8], len: usize, sk: &[u8; 32]) -> Vec<F> {
+    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, k: 0, acc: [F::ZERO; N] };
     let mut ctx = Ctx { core, dmax: p.dmax, carry_cap: p.carry_cap };
     minikey_relation(&mut ctx, minikey, len, sk);
     ctx.core.acc[..p.dmax].to_vec()
@@ -717,15 +723,15 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
+    let r = quicksilver_coeffs(&mut tr, lay.n_constraints);
 
     // 4. Constraint check.
     let v: Vec<F> = rows[..lay.l].iter().map(|&x| F(x)).collect();
     // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
     let acc = if p.dmax <= 6 {
-        constraint_sums::<7>(p, &w, &v, chi, minikey, len, sk)
+        constraint_sums::<7>(p, &w, &v, &r, minikey, len, sk)
     } else {
-        constraint_sums::<{ DMAX + 1 }>(p, &w, &v, chi, minikey, len, sk)
+        constraint_sums::<{ DMAX + 1 }>(p, &w, &v, &r, minikey, len, sk)
     };
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
@@ -881,7 +887,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
+    let r = quicksilver_coeffs(&mut tr, lay.n_constraints);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
     let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
@@ -890,7 +896,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
     let mut ctx = Ctx {
-        core: VerifierCore { q: &q, next: 0, dmax: p.dmax, chi, delta_pow, acc: F::ZERO },
+        core: VerifierCore { q: &q, next: 0, dmax: p.dmax, r: &r, k: 0, delta_pow, acc: F::ZERO },
         dmax: p.dmax,
         carry_cap: p.carry_cap,
     };
