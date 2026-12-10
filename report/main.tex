@@ -223,12 +223,12 @@ Prover & Prove & Verify & Peak RSS & Proof size & Security & Speed-up \\
 \midrule
 STARK        & 11 ms   & 1.9 ms  & 22 MB   & 71 KB   & 100 & 12$\times$ \\
 \midrule
-VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 4.6 ms  & 2.4 ms  & 6.9 MB  & 35.4 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 16$ & 6.9 ms & 4.4 ms & 11.6 MB & 25.5 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 11$ & 20.4 ms & 17.8 ms & 41 MB & 18.1 KB & 128 & -- \\
-\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 10}$} & \textbf{34.9 ms} & \textbf{32.5 ms} & \textbf{71 MB} & \textbf{16.7 KB} & \textbf{128} & \textbf{--} \\
-VOLE-in-the-head, $\tau = 8$   & 203 ms  & 199 ms  & 431 MB  & 13.8 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 6$   & 5.1 s  & 5.3 s  & 9.5 GB & 11.0 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 4.6 ms  & 2.4 ms  & 6.9 MiB  & 35.4 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 16$ & 6.9 ms & 4.4 ms & 11.6 MiB & 25.5 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 11$ & 20.4 ms & 17.8 ms & 41.3 MiB & 18.1 KB & 128 & -- \\
+\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 10}$} & \textbf{34.9 ms} & \textbf{32.5 ms} & \textbf{71.3 MiB} & \textbf{16.7 KB} & \textbf{128} & \textbf{--} \\
+VOLE-in-the-head, $\tau = 8$   & 203 ms  & 199 ms  & 431 MiB  & 13.8 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 6$   & 5.1 s  & 5.3 s  & 9.5 GiB & 11.0 KB & 128 & -- \\
 \bottomrule
 \end{tabularx}
 \caption{Proving minikey relation $\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks (\cref{app:voleith}).}
@@ -259,7 +259,7 @@ Once the statement is a single SHA-256 compression, the polylogarithmic proof of
   \item FAEST v3 masks. QuickSilver and the VOLE check need nine random field elements with VOLE tags. Built bit by bit, each costs $128(\tau - 1)$ correction bits. In FAEST v3, vector $i$ works modulo its own irreducible polynomial $M_i$ and $\Delta$ is the CRT lift of the vectors' challenges, so the vectors give each mask times $\Delta$ modulo every $M_i$ for free; the rest of the product takes 312 AND gates at one correction bit per gate and mask. The VOLE check becomes FAEST v3's 512-bit VOLEHash over $\F_{2^{128}}$. This saves 0.8\,KB at $\tau = 16$ and 0.5\,KB at $\tau = 11$, and nothing at $\tau = 6$, where a bit-by-bit mask is already cheap. With 22 vectors there are not enough irreducibles of degree 5, so $\tau = 22$ keeps the FAEST v2 masks.
 \end{enumerate}
 
-Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 6.9\,ms, 4.4\,ms and 25.5\,KB, and with $\tau = 11$ 20.4\,ms, 17.8\,ms and 18.1\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{120/\tau}$: $\tau = 10$ gives 16.7\,KB at 35\,ms, $\tau = 8$ gives 13.8\,KB at 0.2\,s, and $\tau = 6$ only 11.0\,KB at 5.1\,s and 9.5\,GB of memory, so $\tau \approx 8$ is the practical floor.
+Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 6.9\,ms, 4.4\,ms and 25.5\,KB, and with $\tau = 11$ 20.4\,ms, 17.8\,ms and 18.1\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{120/\tau}$: $\tau = 10$ gives 16.7\,KB at 35\,ms, $\tau = 8$ gives 13.8\,KB at 0.2\,s, and $\tau = 6$ only 11.0\,KB at 5.1\,s and 9.5\,GiB of memory, so $\tau \approx 8$ is the practical floor.
 
 \begin{remarkbox}{Caveats}
 \begin{itemize}[leftmargin=*]
