@@ -198,7 +198,7 @@ fn parameter_selection() {
     for tau in Params::TAUS {
         assert!(Params::with_tau(tau).is_some());
     }
-    assert_eq!(Params::with_tau(5), None);
+    assert_eq!(Params::with_tau(3), None);
     assert_eq!(Params::FAST.max_tree_depth(), 8);
     assert_eq!(Params::SMALL.max_tree_depth(), 11);
     // Invalid parameters never verify.

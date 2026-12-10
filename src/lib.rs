@@ -75,10 +75,10 @@ impl Params {
     pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, carry_cap: 3, crt: true };
     /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
-    /// needs a tenth of a second or more.
-    pub const TAUS: [usize; 7] = [22, 16, 11, 10, 8, 7, 6];
+    /// needs a tenth of a second or more; at 4 it needs half a minute and 8 GiB.
+    pub const TAUS: [usize; 9] = [22, 16, 11, 10, 8, 7, 6, 5, 4];
 
-    /// The degree-6 setting with `tau` vectors (any `tau` in `6..=120`), with CRT whenever `tau` allows it.
+    /// The degree-6 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
     /// For [`Params::TAUS`], `w_grind` and `t_open` are tuned: smaller `tau` grind more, which halves the
     /// vectors per extra bit, and `t_open` is about the median opening, so grinding retries twice on average.
     /// Other values of `tau` use the default grinding and never reject an opening.
@@ -91,6 +91,8 @@ impl Params {
             8 => (16, 106),
             7 => (16, 107),
             6 => (20, 104),
+            5 => (24, 101),
+            4 => (24, 101),
             _ => (Self::W_GRIND, 128 - Self::W_GRIND),
         };
         let p = Params { tau, w_grind, t_open, dmax: 6, carry_cap: 3, crt: false };
@@ -102,19 +104,19 @@ impl Params {
 
     /// Whether `tau` vectors and `w_grind` grinding bits allow the CRT construction.
     pub fn crt_supported(tau: usize, w_grind: usize) -> bool {
-        w_grind <= 24 && tau >= 6 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
+        w_grind <= 24 && tau >= 4 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
     }
 
     fn crt_tables(&self) -> Option<std::sync::Arc<crt::Crt>> {
         if self.crt { crt::Crt::get(self.tau, self.w_grind) } else { None }
     }
 
-    /// Whether the parameters are supported: `w_grind <= 24`, `6 <= tau <= 128 - w_grind`,
+    /// Whether the parameters are supported: `w_grind <= 24`, `4 <= tau <= 128 - w_grind`,
     /// `t_open <= 128 - w_grind`, `2 <= dmax <= 6`, `1 <= carry_cap <= dmax`, and `crt` only
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {
-        self.w_grind <= 24 && self.tau >= 6 && self.tau <= 128 - self.w_grind
+        self.w_grind <= 24 && self.tau >= 4 && self.tau <= 128 - self.w_grind
             && self.t_open <= 128 - self.w_grind
             && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
             && (!self.crt || Self::crt_supported(self.tau, self.w_grind))
