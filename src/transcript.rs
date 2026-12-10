@@ -6,8 +6,8 @@ pub(crate) struct Transcript(blake3::Hasher);
 impl Transcript {
     pub(crate) fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], iv_pre: &[u8; 16]) -> Self {
         let mut h = blake3::Hasher::new();
-        h.update(b"minikey-voleith v1");
-        for x in [p.tau, p.w_grind, p.t_open, p.dmax, p.carry_cap, p.crt as usize, len] {
+        h.update(b"minikey-voleith v2");
+        for x in [p.tau, p.w_grind, p.t_open, p.dmax, p.crt as usize, len] {
             h.update(&(x as u64).to_le_bytes());
         }
         h.update(sk);
@@ -32,22 +32,24 @@ impl Transcript {
         out
     }
 
-    /// The Delta challenge for grinding counter `ctr`
-    pub(crate) fn delta(&self, ctr: u32) -> u128 {
+    /// The key of the Delta challenge: a hash of the whole transcript.
+    pub(crate) fn delta_key(&self) -> [u8; 32] {
         let mut h = self.0.clone();
         h.update(b"delta");
-        h.update(&ctr.to_le_bytes());
-        let mut out = [0u8; 16];
-        h.finalize_xof().fill(&mut out);
-        u128::from_le_bytes(out)
+        *h.finalize().as_bytes()
+    }
+
+    /// The output stream of a challenge.
+    pub(crate) fn challenge_stream(&mut self, label: &[u8]) -> blake3::OutputReader {
+        let mut h = self.0.clone();
+        h.update(label);
+        self.0.update(label);
+        h.finalize_xof()
     }
 
     pub(crate) fn challenge(&mut self, label: &[u8], n: usize) -> Vec<u128> {
-        let mut h = self.0.clone();
-        h.update(label);
         let mut out = vec![0u8; 16 * n];
-        h.finalize_xof().fill(&mut out);
-        self.0.update(label);
+        self.challenge_stream(label).fill(&mut out);
         out.chunks(16).map(|c| u128::from_le_bytes(c.try_into().unwrap())).collect()
     }
 }

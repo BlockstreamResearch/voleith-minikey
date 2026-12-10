@@ -10,7 +10,7 @@
 \maketitle
 
 \begin{abstract}
-Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey under a hologram, so the owner can publish $\sk$ and prove knowledge of a single SHA-256 preimage. This relation, which consists of one SHA-256 compression call, fits VOLE-in-the-head perfectly. On an Apple M4 Pro the statement can be proven in 59\,ms with a 12.3KiB proof at about 125-bit security. The proof can be made even smaller (down to 7.9KiB, or 7.2KiB with degree-10 constraints) at the cost of proving time and memory.
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey under a hologram, so the owner can publish $\sk$ and prove knowledge of a single SHA-256 preimage. This relation, which consists of one SHA-256 compression call, fits VOLE-in-the-head perfectly. On an Apple M4 Pro the statement can be proven in 28\,ms with a 8.8KiB proof at about 125-bit security. The proof can be made even smaller (down to 5.8KiB, or 5.2KiB with degree-10 constraints) at the cost of proving time.
 \end{abstract}
 
 \section{How Casascius coins work}
@@ -221,18 +221,18 @@ Prover & Prove & Verify & Peak RSS & Proof size & Degree 10\textsuperscript{\dag
 STARK        & 13 ms   & 2.2 ms  & 17 MiB   & 70 KiB   & -- & 100 \\
 \midrule
 VOLE-in-the-head: \\
-\quad $\tau = 22$\textsuperscript{*}  & 4.2 ms  & 1.9 ms  & 8.3 MiB  & 35.4 KiB & 31.6 KiB & 125 \\
-\quad $\tau = 16$ & 5.1 ms & 2.8 ms & 8.8 MiB & 25.5 KiB & 21.9 KiB & 125 \\
-\quad $\tau = 11$ & 7.3 ms & 4.6 ms & 11.7 MiB & 18.2 KiB & 15.8 KiB & 125 \\
-\quad $\tau = 10$ & 9.2 ms & 6.2 ms & 11.3 MiB & 16.7 KiB & 14.6 KiB & 125 \\
-\quad $\tau = 8$ & 22.5 ms & 17.0 ms & 14.8 MiB & 13.8 KiB & 12.1 KiB & 125 \\
-\textbf{\quad $\boldsymbol{\tau = 7}$} & \textbf{59 ms} & \textbf{53 ms} & \textbf{28.4 MiB} & \textbf{12.3 KiB} & \textbf{10.9 KiB} & \textbf{125} \\
-\quad $\tau = 6$   & 0.24 s  & 0.16 s  & 62.7 MiB & 10.8 KiB & 9.6 KiB & 125 \\
-\quad $\tau = 5$   & 2.2 s  & 0.98 s  & 319 MiB & 9.3 KiB & 8.4 KiB & 125 \\
-\quad $\tau = 4$   & 29 s  & 29 s  & 8.5 GiB & 7.9 KiB & 7.2 KiB & 125 \\
+\quad $\tau = 22$\textsuperscript{*}  & 3.0 ms  & 1.6 ms  & 4.8 MiB  & 24.4 KiB & 20.9 KiB & 125 \\
+\quad $\tau = 16$ & 3.6 ms & 2.1 ms & 5.4 MiB & 17.3 KiB & 14.1 KiB & 125 \\
+\quad $\tau = 11$ & 4.7 ms & 2.8 ms & 6.1 MiB & 12.5 KiB & 10.4 KiB & 125 \\
+\quad $\tau = 10$ & 5.4 ms & 3.4 ms & 6.2 MiB & 11.6 KiB & 9.7 KiB & 125 \\
+\quad $\tau = 8$ & 11.5 ms & 8.2 ms & 6.5 MiB & 9.7 KiB & 8.2 KiB & 125 \\
+\textbf{\quad $\boldsymbol{\tau = 7}$} & \textbf{28 ms} & \textbf{25 ms} & \textbf{6.9 MiB} & \textbf{8.8 KiB} & \textbf{7.5 KiB} & \textbf{125} \\
+\quad $\tau = 6$   & 0.11 s  & 87 ms  & 7.2 MiB & 7.8 KiB & 6.7 KiB & 125 \\
+\quad $\tau = 5$   & 0.7 s  & 0.54 s  & 7.2 MiB & 6.8 KiB & 5.9 KiB & 125 \\
+\quad $\tau = 4$   & 16 s  & 16 s  & 7.2 MiB & 5.8 KiB & 5.2 KiB & 125 \\
 \bottomrule
 \end{tabularx}
-\caption{$\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks: 22 vectors need more irreducible polynomials of degree 5 than there are. \textsuperscript{\dag}Proof size with a degree budget of 10 instead of 6, proving up to 1ms slower at $\tau \ge 16$ and slightly faster at $\tau \le 8$. \textsuperscript{\ddag}Bits of classical security, counted in hash calls with grinding included. VOLE-in-the-head: $2^{128}/d$ for the $d$ bad values of $\Delta$, so 125 at degree 6 and 124 at degree 10, same for every $\tau$. STARK: conjectured soundness; the proven bound is 59 bits.}
+\caption{$\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks: 22 vectors need more irreducible polynomials of degree 5 than there are. \textsuperscript{\dag}Proof size with a degree budget of 10 instead of 6, proving up to 1ms slower at $\tau \ge 16$ and about as fast below. \textsuperscript{\ddag}Bits of classical security, counted in hash calls with grinding included. VOLE-in-the-head: $2^{128}/d$ for the $d$ bad values of $\Delta$, so 125 at degree 6 and 124 at degree 10, same for every $\tau$. STARK: conjectured soundness; the proven bound is 59 bits.}
 \label{tab:mini}
 \end{table}
 
@@ -253,7 +253,7 @@ The VOLE-in-the-head prover follows FAEST v2 and v3~\cite{faest,faest-v2,faest-v
 Once the minikey statement is a single SHA-256 compression, the polylogarithmic proof of a STARK stops paying for itself: most of its 70KiB are Merkle paths and FRI layers that do not shrink with the circuit. VOLE-in-the-head takes the opposite trade. Its proof is \emph{linear} in the number of committed witness bits, roughly $\tau$ bits of proof per witness bit plus at most $T_\mathrm{open}$ seeds (about 1.7KiB) of tree openings, but for one block that is small. Two properties of the circuit keep the witness short:
 
 \begin{enumerate}
-  \item \textbf{Degree-6 constraints.} A plain QuickSilver circuit commits one bit per AND gate, 22.4K bits for one SHA-256 block. The toy implementation tracks every wire as a polynomial in the committed bits and commits a new bit only when a product would exceed degree~6: Ch and Maj stay uncommitted, and carries are re-expressed linearly after each committed sum. That halves the witness to 11.5K bits, and the proof with it (46.8KiB at degree~3, 25.5KiB at degree~6, both at $\tau = 16$).
+  \item \textbf{Degree-6 constraints.} A plain QuickSilver circuit commits one bit per AND gate, 22.4K bits for one SHA-256 block. The toy implementation tracks every wire as a polynomial in the committed bits and commits a new bit only when a product would exceed degree~6: Ch and Maj stay uncommitted, and carries are re-expressed linearly after each committed sum. That halves the witness to 11.5K bits, and the proof with it (46.8KiB at degree~3, 25.5KiB at degree~6, both at $\tau = 16$). Carry-save adders (step 8 below) later cut it to 7.3K bits.
   \item \textbf{The last rounds are free.} Because $\sk$ is public, the final values of $a$ and $e$ are fixed by $\sk$ minus the IV. The last four rounds end in constraints against constants rather than in new commitments, and the final feed-forward addition costs nothing.
 \end{enumerate}
 
@@ -274,7 +274,8 @@ Init (FAEST v1-like) & 7.2 ms & 26.9 KiB & 2.1 s & 12.9 KiB & 3.7 GiB & -- & -- 
 3. Hardware AES & 4.7 ms & 25.5 KiB & 159 ms & 12.5 KiB & 1.6 GiB & -- & -- & -- \\
 4. Streaming & 4.7 ms & 25.5 KiB & 114 ms & 12.4 KiB & 45 MiB & -- & -- & -- \\
 5. Grinding per $\tau$ & 5.1 ms & 25.5 KiB & 60 ms & 12.3 KiB & 26 MiB & 31 s & 7.9 KiB & 8.5 GiB \\
-6--7. Now & 5.1 ms & 25.5 KiB & 59 ms & 12.3 KiB & 27 MiB & 29 s & 7.9 KiB & 8.5 GiB \\
+6--7. Coefficients & 5.1 ms & 25.5 KiB & 59 ms & 12.3 KiB & 27 MiB & 29 s & 7.9 KiB & 8.5 GiB \\
+8--9. Carry-save & 3.6 ms & 17.3 KiB & 28 ms & 8.8 KiB & 6.9 MiB & 16 s & 5.8 KiB & 7.2 MiB \\
 \bottomrule
 \end{tabularx}
 \label{tab:history}
@@ -288,16 +289,18 @@ Init (FAEST v1-like) & 7.2 ms & 26.9 KiB & 2.1 s & 12.9 KiB & 3.7 GiB & -- & -- 
   \item \textbf{More grinding at small $\tau$}. Each grinding bit halves the leaves, so smaller $\tau$ grind more: 12 bits at $\tau = 10, 11$, 16 at $\tau = 7, 8$, 20 at $\tau = 6$ and 24 at $\tau = 4, 5$. The grinding hashes run in parallel batches, and $T_\mathrm{open}$ is set at the median opening, so the prover retries about twice. $\tau = 7$ proves 1.9$\times$ faster in this case, and even $\tau = 4$ becomes feasible.
   \item \textbf{Wires sized to the degree}. A prover wire is a polynomial in $\Delta$ with one coefficient per degree, copied at every gate. Its array is sized for the budget in use, so the optional degree budget of 10 (9.5K committed bits, 9-14\% smaller proofs) costs the default nothing.
   \item \textbf{One coefficient per constraint}. Plain QuickSilver batches the $n \approx 11.5$K constraints with powers of one challenge, which leaves an $n/2^{128} \approx 2^{-114.5}$ chance for a false constraint; a cheating prover can retry it, because that challenge comes before $\Delta$. Independent coefficients drawn from the transcript bring it down to $2^{-128}$. The proof keeps its size; drawing the 11.5K coefficients costs about 0.2ms at $\tau = 16$.
+  \item \textbf{Carry-save adders}. Each addition mod $2^{32}$ is one carry-save tree over all its operands, and only its output word $z$ is committed. Once $z = x \oplus y \oplus w$ is a constraint, the last carry of each column is $(x \oplus y)(z \oplus x) \oplus y$, which leaves out the operand $w$ of highest degree. A round then costs 32 bits each for the schedule word and the new $a$ and $e$, plus one committed partial sum for $e$, whose six operands would need degree 10. The witness falls from 11.5K to 7.3K bits (5.6K at degree 10), and the proof by a third: 25.5KiB to 17.3KiB at $\tau = 16$, 12.3KiB to 8.8KiB at $\tau = 7$.
+  \item \textbf{Streamed tree}. The GGM tree is no longer stored either: up to 1024 subtrees are walked depth-first in parallel, each thread keeping a path of seeds, a batch of leaf seeds and the partial sums of its vector, and the leaf commitments are hashed as they come. Memory stays near 7MiB at every $\tau$; at $\tau = 4$ it falls from 8.5GiB. Together with the smaller witness, $\tau = 7$ proves 2.1$\times$ faster and $\tau = 4$ 1.8$\times$.
 \end{enumerate}
 
-Across all steps, $\tau = 7$ proves 36$\times$ faster in 1/140 of the memory; $\tau = 6$ went from 18s and 24.7GiB to 0.24s and 63MiB.
+Across all steps, $\tau = 7$ proves 75$\times$ faster in 1/550 of the memory; $\tau = 6$ went from 18s and 24.7GiB to 0.11s and 7.2MiB.
 
 \begin{remarkbox}{Caveats}
 \begin{itemize}[leftmargin=*]
   \item \textbf{Prototype.} Unaudited, no constant-time care.
-  \item \textbf{No formal proof for degree 6 or 10.} The degree-$d$ QuickSilver variant was not given a security proof here. Degree $d$ costs $\log_2 d$ bits in the Schwartz--Zippel term: $2^{-125.4}$ at degree 6 and $2^{-124.7}$ at degree 10. The constraints are combined with one independent random coefficient each; powers of a single challenge, as in plain QuickSilver, would add an $n/2^{128} \approx 2^{-114.5}$ term for $n \approx 11.5$K constraints.
+  \item \textbf{No formal proof for degree 6 or 10.} The degree-$d$ QuickSilver variant was not given a security proof here. Degree $d$ costs $\log_2 d$ bits in the Schwartz--Zippel term: $2^{-125.4}$ at degree 6 and $2^{-124.7}$ at degree 10. The constraints are combined with one independent random coefficient each; powers of a single challenge, as in plain QuickSilver, would add an $n/2^{128} \approx 2^{-115}$ term for $n \approx 7.3$K constraints.
   \item \textbf{More grinding.} FAEST-128 grinds 7--8 bits; we grind up to 24. A forgery still costs about $2^{128-w}$ tries at $2^w$ hashes each, so $2^{128}$ hash calls, but at $\tau \le 5$ only 104 bits of that come from the challenge and the rest rests on the cost of a BLAKE3 call.
-  \item \textbf{Longer VOLE hash input.} FAEST v3 proves its VOLEHash bound for up to $2^{12}$ inputs; we hash about 11.5K. The same argument gives a consistency error near $2^{-150}$ instead of $2^{-154}$.
+  \item \textbf{Longer VOLE hash input.} FAEST v3 proves its VOLEHash bound for up to $2^{12}$ inputs; we hash about 7.5K. The same argument gives a consistency error near $2^{-150}$ instead of $2^{-154}$.
   \item \textbf{Linear proof size.} It wins for a one-block relation. On $\Rpkh$, with the curve multiplication and RIPEMD-160, the proof would grow with the circuit and the STARK stays the better choice.
   \item \textbf{Verifier is not succinct.} It re-runs the circuit.
 \end{itemize}
