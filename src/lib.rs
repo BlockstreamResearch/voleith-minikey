@@ -170,7 +170,8 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
     assert!(p.dmax >= 2 && p.dmax <= DMAX);
     let m0 = l.div_ceil(128) * 128;
     let l1 = m0 + (p.dmax - 1) * 128;
-    let total = l1 + VOLE_CHECK_BITS;
+    // The VOLE check's masks: 144 bits, or four field masks with CRT.
+    let total = l1 + if p.crt { 4 * 128 } else { VOLE_CHECK_BITS };
     Layout { l, m0, l1, len: total, nw: total.div_ceil(64), n_constraints }
 }
 
@@ -184,8 +185,8 @@ pub struct Proof {
     /// Per-proof randomness; the PRG's IV is a hash of it and of the statement.
     pub iv_pre: [u8; 16],
     pub corrections: Vec<Vec<u64>>,
-    /// VOLE check of the committed string: 128 + 16 bits.
-    pub u_tilde: [u128; 2],
+    /// VOLE check of the committed values: four field elements with CRT, otherwise 128 + 16 bits.
+    pub u_tilde: Vec<u128>,
     pub d: Vec<u64>,
     /// QuickSilver coefficients 1 to `dmax - 1`; the verifier recomputes coefficient 0.
     pub a_tilde: Vec<F>,
@@ -206,7 +207,7 @@ impl Proof {
         let (l, len) = self.nbits;
         16
             + self.corrections.len() * len.div_ceil(8)
-            + VOLE_CHECK_BITS / 8
+            + if self.u_tilde.len() == 4 { 64 } else { VOLE_CHECK_BITS / 8 }
             + l.div_ceil(8)
             + 16 * self.a_tilde.len()
             + 16
@@ -227,8 +228,14 @@ impl Proof {
         for c in &self.corrections {
             put_bits(&mut out, c, len);
         }
-        out.extend_from_slice(&self.u_tilde[0].to_le_bytes());
-        out.extend_from_slice(&(self.u_tilde[1] as u16).to_le_bytes());
+        if self.u_tilde.len() == 4 {
+            for x in &self.u_tilde {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        } else {
+            out.extend_from_slice(&self.u_tilde[0].to_le_bytes());
+            out.extend_from_slice(&(self.u_tilde[1] as u16).to_le_bytes());
+        }
         put_bits(&mut out, &self.d, l);
         for a in &self.a_tilde {
             out.extend_from_slice(&a.0.to_le_bytes());
@@ -254,7 +261,11 @@ impl Proof {
         let mut r = Reader(bytes);
         let iv_pre = r.take(16)?.try_into().ok()?;
         let corrections = (1..p.tau).map(|_| r.bits(lay.len, lay.nw)).collect::<Option<Vec<_>>>()?;
-        let u_tilde = [r.u128()?, u16::from_le_bytes(r.take(2)?.try_into().ok()?) as u128];
+        let u_tilde = if p.crt {
+            (0..4).map(|_| r.u128()).collect::<Option<Vec<_>>>()?
+        } else {
+            vec![r.u128()?, u16::from_le_bytes(r.take(2)?.try_into().ok()?) as u128]
+        };
         let d = r.bits(lay.l, lay.l.div_ceil(64))?;
         let a_tilde = (1..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
         let delta = r.u128()?;
@@ -395,6 +406,30 @@ fn vole_hash(words: &[u64], lay: &Layout, key: &VoleHashKey) -> [u128; 2] {
     [h2.0 ^ m, (h3.0 & 0xffff) ^ m16]
 }
 
+/// The key of [`kos_hash`]: r_0..r_3 and s_0..s_3 in GF(2^128), s_4 in GF(2^64).
+struct KosKey {
+    r: [F; 4],
+    s: [F; 5],
+}
+
+impl KosKey {
+    fn new(c: &[u128]) -> Self {
+        KosKey { r: [F(c[0]), F(c[1]), F(c[2]), F(c[3])], s: [F(c[4]), F(c[5]), F(c[6]), F(c[7]), F(c[8] as u64 as u128)] }
+    }
+}
+
+/// FAEST v3's VOLEHash: polynomial hashes y_j of `x0` at s_0..s_4, mixed as
+/// h_j = r_j y_0 + y_(j+1) and masked by `x1`. GF(2^128)-linear, 4 x 128 output bits.
+fn kos_hash(key: &KosKey, x0: impl Iterator<Item = F>, x1: [F; 4]) -> [F; 4] {
+    let mut y = [F::ZERO; 5];
+    for x in x0 {
+        for (yj, &sj) in y.iter_mut().zip(&key.s) {
+            *yj = *yj * sj + x;
+        }
+    }
+    std::array::from_fn(|j| key.r[j] * y[0] + y[j + 1] + x1[j])
+}
+
 /// Clears the bits of `words` from `nbits` on, so that every VOLE string is exactly as long as its encoding.
 fn clear_tail(words: &mut [u64], nbits: usize) {
     for (i, w) in words.iter_mut().enumerate() {
@@ -406,11 +441,10 @@ fn clear_tail(words: &mut [u64], nbits: usize) {
     }
 }
 
-fn hash_vtilde(vt: &[[u128; 2]]) -> [u8; 32] {
+fn hash_vtilde(vt: &[u128]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     for v in vt {
-        h.update(&v[0].to_le_bytes());
-        h.update(&v[1].to_le_bytes());
+        h.update(&v.to_le_bytes());
     }
     *h.finalize().as_bytes()
 }
@@ -537,12 +571,27 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     for c in &corrections {
         tr.absorb_words(c);
     }
-    let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
+    let rows = lift_rows(p, columns_to_rows(&cols, 64 * lay.nw));
+    let nm = p.dmax - 1;
+    let ustar: Vec<F> = (0..nm).map(|m| F(chunks(&u, lay.m0 + 128 * m, lay.m0 + 128 * (m + 1))[0])).collect();
+    let vstar: Vec<F> = (0..nm).map(|m| mask_elem(&rows, lay.m0 + 128 * m)).collect();
 
     // 2. VOLE consistency check.
-    let u_tilde = vole_hash(&u, &lay, &key);
-    let vt: Vec<[u128; 2]> = cols.par_iter().map(|c| vole_hash(c, &lay, &key)).collect();
-    let h_v = hash_vtilde(&vt);
+    let (u_tilde, h_v) = if p.crt {
+        // Over the field: the committed bits and the QuickSilver masks, hidden by four more masks.
+        let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
+        let hide = |w: &dyn Fn(usize) -> F| std::array::from_fn(|m| w(lay.l1 + 128 * m));
+        let ut = kos_hash(&key, (0..lay.l).map(|j| F::from_bit(bit(&u, j))).chain(ustar.iter().copied()),
+            hide(&|at| F(chunks(&u, at, at + 128)[0])));
+        let vt = kos_hash(&key, rows[..lay.l].iter().map(|&x| F(x)).chain(vstar.iter().copied()),
+            hide(&|at| mask_elem(&rows, at)));
+        (ut.iter().map(|x| x.0).collect::<Vec<_>>(), hash_vtilde(&vt.map(|x| x.0)))
+    } else {
+        // Over GF(2), column by column.
+        let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
+        let vt: Vec<u128> = cols.par_iter().flat_map(|c| vole_hash(c, &lay, &key)).collect();
+        (vole_hash(&u, &lay, &key).to_vec(), hash_vtilde(&vt))
+    };
 
     // 3. Witness correction.
     let mut d = vec![0u64; lay.l.div_ceil(64)];
@@ -551,14 +600,14 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
             d[j / 64] |= 1 << (j % 64);
         }
     }
-    tr.absorb(&u_tilde[0].to_le_bytes());
-    tr.absorb(&u_tilde[1].to_le_bytes());
+    for x in &u_tilde {
+        tr.absorb(&x.to_le_bytes());
+    }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
     let chi = F(tr.challenge(b"quicksilver", 1)[0]);
 
     // 4. Constraint check.
-    let rows = lift_rows(p, columns_to_rows(&cols, lay.l1));
     let v: Vec<F> = rows[..lay.l].iter().map(|&x| F(x)).collect();
     let mut ctx = Ctx {
         core: ProverCore { w: &w, v: &v, next: 0, dmax: p.dmax, chi, acc: [F::ZERO; DMAX] },
@@ -567,9 +616,6 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     };
     minikey_relation(&mut ctx, minikey, len, sk);
     let acc = ctx.core.acc;
-    let nm = p.dmax - 1;
-    let ustar: Vec<F> = (0..nm).map(|m| F(chunks(&u, lay.m0 + 128 * m, lay.m0 + 128 * (m + 1))[0])).collect();
-    let vstar: Vec<F> = (0..nm).map(|m| mask_elem(&rows, lay.m0 + 128 * m)).collect();
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
             let mut x = acc[m];
@@ -605,7 +651,8 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     let lay = layout(p, len, sk);
     let bavc = p.bavc();
     if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
-        || pf.hidden_coms.len() != p.tau || pf.u_tilde[1] >> 16 != 0
+        || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
+        || (!p.crt && pf.u_tilde[1] >> 16 != 0)
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
     {
         return false;
@@ -662,30 +709,40 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     for c in &pf.corrections {
         tr.absorb_words(c);
     }
-    let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
+    let rows = lift_rows(p, columns_to_rows(&cols, 64 * lay.nw));
+    let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
 
-    // VOLE consistency check: the verifier's tags, shifted by u_tilde where Delta has a 1.
-    let vt: Vec<[u128; 2]> = cols
-        .par_iter()
-        .enumerate()
-        .map(|(gb, c)| {
-            let mut h = vole_hash(c, &lay, &key);
-            if (delta >> gb) & 1 == 1 {
-                h[0] ^= pf.u_tilde[0];
-                h[1] ^= pf.u_tilde[1];
-            }
-            h
-        })
-        .collect();
-    tr.absorb(&pf.u_tilde[0].to_le_bytes());
-    tr.absorb(&pf.u_tilde[1].to_le_bytes());
-    tr.absorb(&hash_vtilde(&vt));
+    // VOLE consistency check: the verifier rebuilds the prover's tags from its keys and u_tilde.
+    let h_v = if p.crt {
+        let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
+        let x0 = rows[..lay.l].iter().map(|&x| F(x)).chain((0..p.dmax - 1).map(|m| mask_elem(&rows, lay.m0 + 128 * m)));
+        let qt = kos_hash(&key, x0, std::array::from_fn(|m| mask_elem(&rows, lay.l1 + 128 * m)));
+        hash_vtilde(&std::array::from_fn::<u128, 4, _>(|j| (qt[j] + F(pf.u_tilde[j]) * dl).0))
+    } else {
+        let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
+        // Column by column, shifted by u_tilde where Delta has a 1.
+        let vt: Vec<u128> = cols
+            .par_iter()
+            .enumerate()
+            .flat_map(|(gb, c)| {
+                let mut h = vole_hash(c, &lay, &key);
+                if (delta >> gb) & 1 == 1 {
+                    h[0] ^= pf.u_tilde[0];
+                    h[1] ^= pf.u_tilde[1];
+                }
+                h
+            })
+            .collect();
+        hash_vtilde(&vt)
+    };
+    for x in &pf.u_tilde {
+        tr.absorb(&x.to_le_bytes());
+    }
+    tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
     let chi = F(tr.challenge(b"quicksilver", 1)[0]);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
-    let rows = lift_rows(p, columns_to_rows(&cols, lay.l1));
-    let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
     let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
     let mut delta_pow = [F::ONE; DMAX + 1];
     for i in 1..=DMAX {

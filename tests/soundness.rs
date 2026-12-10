@@ -5,7 +5,7 @@ use voleith_minikey::minikey::{derive_sk, test_minikey};
 use voleith_minikey::{prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 2] = [Params::FAST, Params::SMALL];
+const PARAMS: [Params; 3] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -153,8 +153,7 @@ fn tampered_proofs_are_rejected() {
         ("IV", Box::new(|q| q.iv_pre[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
-        ("VOLE check u, last 16 bits", Box::new(|q| q.u_tilde[1] ^= 1)),
-        ("VOLE check u, out of range", Box::new(|q| q.u_tilde[1] ^= 1 << 16)),
+        ("VOLE check u, last word", Box::new(|q| q.u_tilde[3] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
         ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
         ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
@@ -233,11 +232,27 @@ fn grinding() {
     }
 }
 
-/// The last 16 bits of the VOLE check are masked by random committed bits, so they are not constant.
+/// Every word of the VOLE check is masked by random committed values, so none is constant
+/// (with CRT, four field masks; without, the last 16 bits too).
 #[test]
 fn vole_check_is_fully_masked() {
-    let p = Params::FAST;
-    let tails: Vec<u128> = (0..4).map(|_| prove(&p, WIKI, &[1; 32]).unwrap().1.u_tilde[1]).collect();
-    assert!(tails.iter().any(|&t| t != 0), "{tails:?}");
-    assert!(tails.windows(2).any(|w| w[0] != w[1]), "{tails:?}");
+    for p in [Params::FAST, Params { crt: false, ..Params::FAST }] {
+        let ut: Vec<Vec<u128>> = (0..4).map(|_| prove(&p, WIKI, &[1; 32]).unwrap().1.u_tilde).collect();
+        for k in 0..ut[0].len() {
+            let col: Vec<u128> = ut.iter().map(|u| u[k]).collect();
+            assert!(col.iter().any(|&t| t != 0), "{col:?}");
+            assert!(col.windows(2).any(|w| w[0] != w[1]), "{col:?}");
+        }
+    }
+}
+
+#[test]
+fn tampered_vole_check_without_crt_is_rejected() {
+    let p = Params { crt: false, ..Params::FAST };
+    let (st, pf) = prove(&p, WIKI, &[7; 32]).unwrap();
+    for (k, x) in [(0, 1u128 << 77), (1, 1), (1, 1 << 16)] {
+        let mut q = pf.clone();
+        q.u_tilde[k] ^= x;
+        assert!(!verify(&p, &st, &q), "tampered u_tilde[{k}] ^ {x:#x} accepted");
+    }
 }
