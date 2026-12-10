@@ -477,12 +477,25 @@ fn hash_vtilde(vt: &[u128]) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-fn hash_coms(coms: &[Vec<Com>]) -> [u8; 32] {
+/// Hash of all leaf commitments, vector by vector, computed in parallel chunks so they are never all stored.
+fn hash_coms<C: Fn(usize, usize, &Seed) -> Com + Sync>(bavc: &Bavc, t: &[Seed], com: C) -> [u8; 32] {
+    const CHUNK: usize = 1 << 14;
+    // Leaf `g` of the concatenation is leaf `g - start[i]` of vector `i`.
+    let mut start = vec![0];
+    for i in 0..bavc.tau() {
+        start.push(start[i] + (1 << bavc.depth(i)));
+    }
+    let n = start[bavc.tau()];
     let mut h = blake3::Hasher::new();
-    for t in coms {
-        for c in t {
-            h.update(c);
-        }
+    for lo in (0..n).step_by(CHUNK) {
+        let cs: Vec<Com> = (lo..n.min(lo + CHUNK))
+            .into_par_iter()
+            .map(|g| {
+                let i = start.partition_point(|&s| s <= g) - 1;
+                com(i, g - start[i], bavc.leaf(t, i, g - start[i]))
+            })
+            .collect();
+        h.update(cs.as_flattened());
     }
     *h.finalize().as_bytes()
 }
@@ -569,7 +582,7 @@ pub fn prove_with_witness(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 
 }
 
 /// Per vector: the leaf commitments, its random string u and its VOLE columns.
-type VectorVole = (Vec<Com>, Vec<u64>, Vec<Vec<u64>>);
+type VectorVole = (Vec<u64>, Vec<Vec<u64>>);
 
 fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
     let len = minikey.len();
@@ -589,25 +602,21 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
         .into_par_iter()
         .map(|i| {
             let k = bavc.depth(i);
-            let leaves = bavc.leaves(&tree, i);
-            let coms: Vec<Com> = leaves.par_iter().enumerate().map(|(x, s)| leaf_com(&iv, i, x, s)).collect();
-            let (u, cols) = convert(k, lay.nw, |x, out| expand_leaf(&leaves[x], &iv, leaf_tweak(i), out));
-            (coms, u, cols)
+            convert(k, lay.nw, |x, out| expand_leaf(bavc.leaf(&tree, i, x), &iv, leaf_tweak(i), out))
         })
         .collect();
-    let coms: Vec<Vec<Com>> = trees.iter().map(|t| t.0.clone()).collect();
-    let h_com = hash_coms(&coms);
-    let mut u = trees[0].1.clone();
+    let h_com = hash_coms(&bavc, &tree, |i, x, s| leaf_com(&iv, i, x, s));
+    let mut u = trees[0].0.clone();
     clear_tail(&mut u, lay.nc);
     let corrections: Vec<Vec<u64>> = trees[1..]
         .iter()
         .map(|t| {
-            let mut c: Vec<u64> = t.1.iter().zip(&u).map(|(a, b)| a ^ b).collect();
+            let mut c: Vec<u64> = t.0.iter().zip(&u).map(|(a, b)| a ^ b).collect();
             clear_tail(&mut c, lay.nc);
             c
         })
         .collect();
-    let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.2.iter().cloned()).collect();
+    let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.1.iter().cloned()).collect();
     pad_columns(&mut cols, lay.nw);
     let raw = columns_to_rows(&cols, 64 * lay.nw);
     let rows = lift_rows(p, raw.clone());
@@ -624,7 +633,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
                     let (mut ulow, mut s) = (0u128, 0);
                     for (t, &d) in trees.iter().zip(&c.degs) {
                         for b in 0..d {
-                            ulow |= (bit(&t.1, at + b) as u128) << (s + b);
+                            ulow |= (bit(&t.0, at + b) as u128) << (s + b);
                         }
                         s += d;
                     }
@@ -729,7 +738,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let ds = deltas(&bavc, delta);
     let mut nodes = bavc.open(&tree, &ds);
     nodes.resize(p.t_open, [0u8; 16]);
-    let hidden_coms = (0..p.tau).map(|i| coms[i][ds[i]]).collect();
+    let hidden_coms = (0..p.tau).map(|i| leaf_com(&iv, i, ds[i], bavc.leaf(&tree, i, ds[i]))).collect();
     let a_tilde = a_tilde[1..].to_vec();
     let nmult = p.crt_tables().map_or(0, |c| c.nmult());
     Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) }
@@ -764,24 +773,18 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     let mut tr = Transcript::new(p, len, sk, msg, &pf.iv_pre);
     let iv = tr.iv();
-    let Some(all_leaves) = bavc.reconstruct(&pf.nodes[..n_open], &ds, &iv) else {
+    let Some(tree) = bavc.reconstruct(&pf.nodes[..n_open], &ds, &iv) else {
         return false;
     };
 
     // The verifier's side of the VOLE.
-    let per_tree: Vec<(Vec<Com>, Vec<Vec<u64>>)> = (0..p.tau)
+    let per_tree: Vec<Vec<Vec<u64>>> = (0..p.tau)
         .into_par_iter()
         .map(|i| {
             let k = bavc.depth(i);
-            let leaves = &all_leaves[i];
-            let coms: Vec<Com> = leaves
-                .par_iter()
-                .enumerate()
-                .map(|(x, s)| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&iv, i, x, s) })
-                .collect();
             let di = ds[i];
             let (_, mut cols) = convert(k, lay.nw, |y, out| {
-                if y == 0 { out.fill(0) } else { expand_leaf(&leaves[y ^ di], &iv, leaf_tweak(i), out) }
+                if y == 0 { out.fill(0) } else { expand_leaf(bavc.leaf(&tree, i, y ^ di), &iv, leaf_tweak(i), out) }
             });
             if i >= 1 {
                 for (b, col) in cols.iter_mut().enumerate() {
@@ -792,14 +795,15 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
                     }
                 }
             }
-            (coms, cols)
+            cols
         })
         .collect();
-    let coms: Vec<Vec<Com>> = per_tree.iter().map(|t| t.0.clone()).collect();
-    let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flat_map(|t| t.1).collect();
+    let h_com = hash_coms(&bavc, &tree, |i, x, s| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&iv, i, x, s) });
+    drop(tree);
+    let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flatten().collect();
     pad_columns(&mut cols, lay.nw);
 
-    tr.absorb(&hash_coms(&coms));
+    tr.absorb(&h_com);
     for c in pf.corrections.iter().chain(&pf.cmult) {
         tr.absorb_words(c);
     }

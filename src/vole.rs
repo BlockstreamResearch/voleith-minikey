@@ -114,9 +114,9 @@ impl Bavc {
         t
     }
 
-    /// The leaf seeds of vector `i`, from a full tree.
-    pub fn leaves(&self, t: &[Seed], i: usize) -> Vec<Seed> {
-        (0..1 << self.depth(i)).map(|j| t[self.pos(i, j)]).collect()
+    /// Seed of leaf `j` of vector `i`, from a full tree.
+    pub fn leaf<'a>(&self, t: &'a [Seed], i: usize, j: usize) -> &'a Seed {
+        &t[self.pos(i, j)]
     }
 
     /// Marks the hidden leaves (`hidden[i]` in vector `i`) and their ancestors.
@@ -146,14 +146,15 @@ impl Bavc {
         self.revealed(&self.marks(hidden)).map(|a| t[a]).collect()
     }
 
-    /// Rebuilds every leaf but the hidden ones from an opening. Returns, per vector, its leaves with the hidden one set to zero,
-    /// or `None` if the opening has the wrong number of seeds.
-    pub fn reconstruct(&self, opening: &[Seed], hidden: &[usize], iv: &Iv) -> Option<Vec<Vec<Seed>>> {
+    /// Rebuilds every leaf but the hidden ones from an opening. Returns the tree with the nodes on the paths to hidden leaves
+    /// set to zero, or `None` if the opening has the wrong number of seeds.
+    pub fn reconstruct(&self, opening: &[Seed], hidden: &[usize], iv: &Iv) -> Option<Vec<Seed>> {
+        // Exactly the unmarked nodes are known: revealed ones and their descendants.
         let m = self.marks(hidden);
-        let mut t: Vec<Option<Seed>> = vec![None; 2 * self.l - 1];
+        let mut t = vec![[0u8; 16]; 2 * self.l - 1];
         let mut it = opening.iter();
         for a in self.revealed(&m) {
-            t[a] = Some(*it.next()?);
+            t[a] = *it.next()?;
         }
         if it.next().is_some() {
             return None;
@@ -163,18 +164,13 @@ impl Bavc {
             let hi = (2 * lo + 1).min(self.l - 1);
             let (head, tail) = t.split_at_mut(2 * lo + 1);
             tail[..2 * (hi - lo)].par_chunks_mut(2).enumerate().for_each(|(x, ch)| {
-                if let Some(s) = head[lo + x] {
-                    let (a, b) = prg2(&s, iv, lo + x);
-                    (ch[0], ch[1]) = (Some(a), Some(b));
+                if !m[lo + x] {
+                    (ch[0], ch[1]) = prg2(&head[lo + x], iv, lo + x);
                 }
             });
             lo = 2 * lo + 1;
         }
-        Some(
-            (0..self.tau)
-                .map(|i| (0..1 << self.depth(i)).map(|j| t[self.pos(i, j)].unwrap_or([0; 16])).collect())
-                .collect(),
-        )
+        Some(t)
     }
 }
 
@@ -332,14 +328,10 @@ mod tests {
                 assert_eq!(open.len(), b.open_size(&hidden));
                 assert!(open.len() <= bits);
                 let rec = b.reconstruct(&open, &hidden, &iv).unwrap();
-                for i in 0..tau {
-                    let leaves = b.leaves(&t, i);
-                    for (j, l) in leaves.iter().enumerate() {
-                        if j == hidden[i] {
-                            assert_eq!(rec[i][j], [0; 16]);
-                        } else {
-                            assert_eq!(rec[i][j], *l);
-                        }
+                for (i, &h) in hidden.iter().enumerate() {
+                    for j in 0..1 << b.depth(i) {
+                        let want = if j == h { [0; 16] } else { *b.leaf(&t, i, j) };
+                        assert_eq!(*b.leaf(&rec, i, j), want);
                     }
                 }
                 assert!(b.reconstruct(&open[1..], &hidden, &iv).is_none());
