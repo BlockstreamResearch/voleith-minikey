@@ -27,6 +27,8 @@ pub struct Crt {
     pub moduli: Vec<u64>,
     /// Column `j`: the lift of `Delta'` bit `j`.
     pub wcrt: Vec<u128>,
+    /// The lift of each byte value at each byte position of `Delta'`.
+    lift_tab: Vec<[u128; 256]>,
     /// Gate `e` multiplies `<f[e], u>` by `<g[e], Delta'>`.
     pub f: Vec<u128>,
     pub g: Vec<u128>,
@@ -41,7 +43,7 @@ impl Crt {
     pub fn get(tau: usize, w_grind: usize) -> Option<Arc<Crt>> {
         type Cache = HashMap<(usize, usize), Option<Arc<Crt>>>;
         static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-        let mut c = CACHE.lock().unwrap();
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         c.get_or_insert_with(HashMap::new)
             .entry((tau, w_grind))
             .or_insert_with(|| Crt::new(tau, w_grind).map(Arc::new))
@@ -49,6 +51,10 @@ impl Crt {
     }
 
     pub fn new(tau: usize, w_grind: usize) -> Option<Crt> {
+        // M_tree, of degree n_delta, must fit in a u128 with room for one shift.
+        if !(2..LAMBDA).contains(&w_grind) {
+            return None;
+        }
         let n_delta = LAMBDA - w_grind;
         let (k, tau1) = (n_delta / tau + 1, n_delta % tau);
         let degs: Vec<usize> = (0..tau).map(|i| if i < tau1 { k } else { k - 1 }).collect();
@@ -75,7 +81,7 @@ impl Crt {
 
         // Extra places and their gates, with forms over the bits of u and of the lifted Delta.
         let mut gates: Vec<(u128, u128)> = Vec::new();
-        for place in portfolio(&moduli) {
+        for place in portfolio(&moduli)? {
             let (ru, rd) = (place.residue(LAMBDA), place.residue(n_delta));
             for (a, b) in place.algorithm() {
                 gates.push((compose(a, &ru), compose(b, &rd)));
@@ -88,7 +94,17 @@ impl Crt {
             .map(|&(_, gh)| (0..n_delta).fold(0, |acc, j| acc | (((gh & wcrt[j]).count_ones() as u128 & 1) << j)))
             .collect();
 
-        let mut crt = Crt { n_delta, degs, moduli, wcrt, f, g, w_tree: vec![], w_gate: vec![] };
+        let lift_tab = wcrt
+            .chunks(8)
+            .map(|cols| {
+                let mut t = [0u128; 256];
+                for (x, e) in t.iter_mut().enumerate() {
+                    *e = cols.iter().enumerate().filter(|(b, _)| (x >> b) & 1 == 1).fold(0, |a, (_, c)| a ^ c);
+                }
+                t
+            })
+            .collect();
+        let mut crt = Crt { n_delta, degs, moduli, wcrt, lift_tab, f, g, w_tree: vec![], w_gate: vec![] };
         crt.solve();
         Some(crt)
     }
@@ -99,13 +115,7 @@ impl Crt {
 
     /// `Delta` from its residue bits `Delta'`.
     pub fn lift(&self, dp: u128) -> u128 {
-        let mut r = 0;
-        for (j, &c) in self.wcrt.iter().enumerate() {
-            if (dp >> j) & 1 == 1 {
-                r ^= c;
-            }
-        }
-        r
+        self.lift_tab.iter().enumerate().fold(0, |r, (i, t)| r ^ t[(dp >> (8 * i)) as usize & 0xff])
     }
 
     /// Products of the residues of `u` and `Delta'` modulo every tree modulus.
@@ -238,18 +248,19 @@ enum Place {
     Tower(u64),
 }
 
-/// The spec's places for lambda = 128: degrees sum to 127, 312 gates.
-fn portfolio(tree: &[u64]) -> Vec<Place> {
+/// The spec's places for lambda = 128: degrees sum to 127, 312 gates. `None` if the tree
+/// moduli leave too few irreducibles.
+fn portfolio(tree: &[u64]) -> Option<Vec<Place>> {
     let mut p = vec![Place::Inf(3), Place::X(5), Place::X1(5), Place::Full(0b10101)];
     let mut used = tree.to_vec();
     for (d, n) in [(3, 2), (4, 3), (5, 6), (6, 9), (8, 1)] {
         for _ in 0..n {
-            let q = next_irreducible(d, &used).expect("enough small irreducibles");
+            let q = next_irreducible(d, &used)?;
             used.push(q);
             p.push(if d >= 6 { Place::Tower(q) } else { Place::Full(q) });
         }
     }
-    p
+    Some(p)
 }
 
 impl Place {

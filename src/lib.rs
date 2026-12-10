@@ -60,23 +60,28 @@ pub struct Params {
     pub dmax: usize,
     /// Max degree of an uncommitted carry.
     pub carry_cap: usize,
+    /// FAEST v3's CRT construction: vector `i` works modulo its own irreducible and Delta is
+    /// the CRT lift of the vectors' challenges. Needs enough irreducibles of the vector
+    /// degrees, which `tau = 22` does not have.
+    pub crt: bool,
 }
 
 impl Params {
     /// Default grinding: 2^8 hashes, as in FAEST-128f.
     pub const W_GRIND: usize = 8;
     /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
-    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, carry_cap: 3 };
+    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, carry_cap: 3, crt: true };
     /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like).
-    pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, t_open: 106, dmax: 6, carry_cap: 3 };
+    pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, t_open: 106, dmax: 6, carry_cap: 3, crt: true };
     /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
     /// needs seconds and gigabytes of memory.
     pub const TAUS: [usize; 6] = [22, 16, 11, 10, 8, 6];
 
-    /// The degree-6 setting with `tau` vectors and the default grinding (any `tau` in `6..=120`).
+    /// The degree-6 setting with `tau` vectors and the default grinding (any `tau` in `6..=120`),
+    /// with CRT whenever `tau` allows it.
     /// `t_open` is tuned for [`Params::TAUS`]; other values of `tau` never reject an opening.
-    pub const fn with_tau(tau: usize) -> Option<Params> {
+    pub fn with_tau(tau: usize) -> Option<Params> {
         let t_open = match tau {
             22 => 104,
             16 => 110,
@@ -86,17 +91,31 @@ impl Params {
             6 => 111,
             _ => 128 - Self::W_GRIND,
         };
-        let p = Params { tau, w_grind: Self::W_GRIND, t_open, dmax: 6, carry_cap: 3 };
-        if p.is_valid() { Some(p) } else { None }
+        let p = Params { tau, w_grind: Self::W_GRIND, t_open, dmax: 6, carry_cap: 3, crt: false };
+        if !p.is_valid() {
+            return None;
+        }
+        Some(Params { crt: Self::crt_supported(tau, Self::W_GRIND), ..p })
+    }
+
+    /// Whether `tau` vectors and `w_grind` grinding bits allow the CRT construction.
+    pub fn crt_supported(tau: usize, w_grind: usize) -> bool {
+        w_grind <= 24 && tau >= 6 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
+    }
+
+    fn crt_tables(&self) -> Option<std::sync::Arc<crt::Crt>> {
+        if self.crt { crt::Crt::get(self.tau, self.w_grind) } else { None }
     }
 
     /// Whether the parameters are supported: `w_grind <= 24`, `6 <= tau <= 128 - w_grind`,
-    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 6` and `1 <= carry_cap <= dmax`. All give a 128-bit Delta.
+    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 6`, `1 <= carry_cap <= dmax`, and `crt` only
+    /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
-    pub const fn is_valid(&self) -> bool {
+    pub fn is_valid(&self) -> bool {
         self.w_grind <= 24 && self.tau >= 6 && self.tau <= 128 - self.w_grind
             && self.t_open <= 128 - self.w_grind
             && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
+            && (!self.crt || Self::crt_supported(self.tau, self.w_grind))
     }
 
     /// Number of leaves of the largest vector, as a power of two.
@@ -170,7 +189,7 @@ pub struct Proof {
     pub d: Vec<u64>,
     /// QuickSilver coefficients 1 to `dmax - 1`; the verifier recomputes coefficient 0.
     pub a_tilde: Vec<F>,
-    /// The Delta challenge.
+    /// The Delta challenge; with CRT, the residue bits that Delta is lifted from.
     pub delta: u128,
     /// Grinding counter
     pub ctr: u32,
@@ -291,7 +310,7 @@ impl Transcript {
     fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], iv_pre: &[u8; 16]) -> Self {
         let mut h = blake3::Hasher::new();
         h.update(b"minikey-voleith v1");
-        for x in [p.tau, p.w_grind, p.dmax, p.carry_cap, len] {
+        for x in [p.tau, p.w_grind, p.dmax, p.carry_cap, p.crt as usize, len] {
             h.update(&(x as u64).to_le_bytes());
         }
         h.update(sk);
@@ -423,6 +442,14 @@ fn ground(p: &Params, delta: u128) -> bool {
     p.w_grind == 0 || delta >> (128 - p.w_grind) == 0
 }
 
+/// With CRT, maps each VOLE row (one bit per Delta' bit) to its field element.
+fn lift_rows(p: &Params, mut rows: Vec<u128>) -> Vec<u128> {
+    if let Some(c) = p.crt_tables() {
+        rows.par_iter_mut().for_each(|r| *r = c.lift(*r));
+    }
+    rows
+}
+
 /// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.
 fn pad_columns(cols: &mut Vec<Vec<u64>>, nw: usize) {
     cols.resize(128, vec![0u64; nw]);
@@ -531,7 +558,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let chi = F(tr.challenge(b"quicksilver", 1)[0]);
 
     // 4. Constraint check.
-    let rows = columns_to_rows(&cols, lay.l1);
+    let rows = lift_rows(p, columns_to_rows(&cols, lay.l1));
     let v: Vec<F> = rows[..lay.l].iter().map(|&x| F(x)).collect();
     let mut ctx = Ctx {
         core: ProverCore { w: &w, v: &v, next: 0, dmax: p.dmax, chi, acc: [F::ZERO; DMAX] },
@@ -657,8 +684,8 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     let chi = F(tr.challenge(b"quicksilver", 1)[0]);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
-    let rows = columns_to_rows(&cols, lay.l1);
-    let dl = F(delta);
+    let rows = lift_rows(p, columns_to_rows(&cols, lay.l1));
+    let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
     let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
     let mut delta_pow = [F::ONE; DMAX + 1];
     for i in 1..=DMAX {

@@ -205,6 +205,19 @@ fn parameter_selection() {
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
     assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
     assert!(!Params { tau: 121, w_grind: 8, ..Params::FAST }.is_valid());
+    // tau = 22 has no CRT moduli and falls back to plain bits.
+    assert!(!Params::with_tau(22).unwrap().crt);
+    assert!(!Params { tau: 22, ..Params::FAST }.is_valid());
+    assert!(!verify(&Params { crt: false, ..Params::FAST }, &st, &pf), "accepted without CRT");
+}
+
+/// Both ways of forming Delta prove and verify.
+#[test]
+fn crt_and_plain() {
+    for p in [Params::FAST, Params { crt: false, ..Params::FAST }, Params::with_tau(22).unwrap()] {
+        let (st, pf) = prove(&p, WIKI, &[3; 32]).unwrap();
+        assert!(verify(&p, &st, &pf), "{p:?}");
+    }
 }
 
 /// Grinding.
@@ -212,7 +225,7 @@ fn parameter_selection() {
 fn grinding() {
     let msg = [5u8; 32];
     for w in [0, 8, 12] {
-        let p = Params { w_grind: w, t_open: 128 - w, ..Params::FAST };
+        let p = Params { w_grind: w, t_open: 128 - w, crt: Params::crt_supported(16, w), ..Params::FAST };
         let (st, pf) = prove(&p, WIKI, &msg).unwrap();
         assert!(verify(&p, &st, &pf), "w_grind = {w}");
         let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
