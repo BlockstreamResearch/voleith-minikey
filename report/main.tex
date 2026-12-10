@@ -10,7 +10,7 @@
 \maketitle
 
 \begin{abstract}
-Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 22.5\,ms with 13.8KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 59\,ms with 12.3KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
 \end{abstract}
 
 \section{How Casascius coins work}
@@ -227,8 +227,8 @@ VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 4.2 ms  & 1.9 ms  & 8.3 MiB 
 VOLE-in-the-head, $\tau = 16$ & 4.9 ms & 2.5 ms & 8.3 MiB & 25.5 KB & 128 & -- \\
 VOLE-in-the-head, $\tau = 11$ & 7.3 ms & 4.6 ms & 11.7 MiB & 18.2 KB & 128 & -- \\
 VOLE-in-the-head, $\tau = 10$ & 9.2 ms & 6.2 ms & 11.3 MiB & 16.7 KB & 128 & -- \\
-\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 8}$} & \textbf{22.5 ms} & \textbf{17.0 ms} & \textbf{14.8 MiB} & \textbf{13.8 KB} & \textbf{128} & \textbf{--} \\
-VOLE-in-the-head, $\tau = 7$   & 59 ms  & 53 ms  & 28.4 MiB & 12.3 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 8$ & 22.5 ms & 17.0 ms & 14.8 MiB & 13.8 KB & 128 & -- \\
+\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 7}$} & \textbf{59 ms} & \textbf{53 ms} & \textbf{28.4 MiB} & \textbf{12.3 KB} & \textbf{128} & \textbf{--} \\
 VOLE-in-the-head, $\tau = 6$   & 0.24 s  & 0.16 s  & 62.7 MiB & 10.8 KB & 128 & -- \\
 \bottomrule
 \end{tabularx}
