@@ -8,7 +8,7 @@ repository = "https://github.com/BlockstreamResearch/voleith-minikey"
 publish = false
 
 [dependencies]
-aes = "0.8"
+aes = "0.9"
 blake3 = "1"
 rayon = "1"
 rand = "0.10"
