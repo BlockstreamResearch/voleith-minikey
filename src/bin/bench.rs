@@ -1,9 +1,8 @@
 //! Benchmark of the VOLE-in-the-head minikey prover.
 //!
-//! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind[,t_open]] ...]`
-//! With no configuration: tau in {22, 16, 11, 10, 8} at degree 6, plus the degree-3
-//! circuit at tau 16 for reference. tau = 6 takes seconds and ~10 GiB: ask for it with
-//! `bench 3 6,6,3`.
+//! Usage: `bench [runs] [tau,dmax[,w_grind[,t_open]] ...]`
+//! With no configuration: tau in {22, 16, 11, 10, 8, 7, 6} at degree 6, plus the degree-2
+//! circuit at tau 16 for reference. tau = 4 takes seconds: ask for it with `bench 1 4,6`.
 
 use std::time::{Duration, Instant};
 
@@ -28,12 +27,12 @@ fn main() {
         .filter_map(|s| {
             let v: Vec<usize> = s.split(',').filter_map(|x| x.parse().ok()).collect();
             let tuned = Params::with_tau(*v.first()?);
-            let w_grind = v.get(3).copied().unwrap_or(tuned.map_or(Params::W_GRIND, |q| q.w_grind));
+            let w_grind = v.get(2).copied().unwrap_or(tuned.map_or(Params::W_GRIND, |q| q.w_grind));
             let tuned = tuned.filter(|q| q.w_grind == w_grind);
-            let t_open = v.get(4).copied().unwrap_or(tuned.map_or(128 - w_grind.min(128), |q| q.t_open));
-            let p = (3..=5)
+            let t_open = v.get(3).copied().unwrap_or(tuned.map_or(128 - w_grind.min(128), |q| q.t_open));
+            let p = (2..=4)
                 .contains(&v.len())
-                .then(|| Params { tau: v[0], w_grind, t_open, dmax: v[1], carry_cap: v[2], crt: Params::crt_supported(v[0], w_grind) });
+                .then(|| Params { tau: v[0], w_grind, t_open, dmax: v[1], crt: Params::crt_supported(v[0], w_grind) });
             match p {
                 Some(p) if p.is_valid() => Some(p),
                 _ => {
@@ -44,8 +43,8 @@ fn main() {
         })
         .collect();
     if cfgs.is_empty() {
-        cfgs = Params::TAUS.iter().filter(|&&t| t >= 8).filter_map(|&t| Params::with_tau(t)).collect();
-        cfgs.push(Params { tau: 16, dmax: 3, carry_cap: 2, ..Params::FAST });
+        cfgs = Params::TAUS.iter().filter(|&&t| t >= 6).filter_map(|&t| Params::with_tau(t)).collect();
+        cfgs.push(Params { tau: 16, dmax: 2, ..Params::FAST });
     }
     let minikey = test_minikey(30, 1);
     let msg = [0x42u8; 32];
