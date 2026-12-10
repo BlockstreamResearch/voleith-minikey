@@ -729,9 +729,16 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
         tr.absorb(&a.0.to_le_bytes());
     }
     // Grind until Delta has w_grind zero top bits and an opening of at most t_open seeds.
-    let (ctr, delta) = (0u32..)
-        .map(|c| (c, tr.delta(c)))
-        .find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open)
+    // Batches of counters are tried in parallel; the first hit in counter order wins, as in a serial loop.
+    let batch = 1u64 << p.w_grind.clamp(6, 16);
+    let (ctr, delta) = (0..1u64 << 32)
+        .step_by(batch as usize)
+        .find_map(|lo| {
+            (lo..(lo + batch).min(1 << 32))
+                .into_par_iter()
+                .map(|c| (c as u32, tr.delta(c as u32)))
+                .find_first(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open)
+        })
         .expect("grinding exhausted the counter");
 
     // 5. Open all leaves but Delta_i.
