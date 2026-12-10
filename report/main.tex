@@ -10,7 +10,7 @@
 \maketitle
 
 \begin{abstract}
-Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 33.0\,ms with 13.8KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 22.5\,ms with 13.8KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
 \end{abstract}
 
 \section{How Casascius coins work}
@@ -223,13 +223,13 @@ Prover & Prove & Verify & Peak RSS & Proof size & Security & Speed-up \\
 \midrule
 STARK        & 11 ms   & 1.9 ms  & 22 MB   & 71 KB   & 100 & 12$\times$ \\
 \midrule
-VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 4.0 ms  & 1.8 ms  & 7.9 MiB  & 35.4 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 16$ & 4.6 ms & 2.5 ms & 8.4 MiB & 25.5 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 11$ & 7.3 ms & 4.7 ms & 10.0 MiB & 18.1 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 10$ & 10.1 ms & 7.1 ms & 11.7 MiB & 16.7 KB & 128 & -- \\
-\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 8}$} & \textbf{33.0 ms} & \textbf{28.1 ms} & \textbf{18.3 MiB} & \textbf{13.8 KB} & \textbf{128} & \textbf{--} \\
-VOLE-in-the-head, $\tau = 7$   & 117 ms  & 110 ms  & 46.2 MiB & 12.4 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 6$   & 0.61 s  & 0.61 s  & 215 MiB & 11.0 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 4.2 ms  & 1.9 ms  & 8.3 MiB  & 35.4 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 16$ & 4.9 ms & 2.5 ms & 8.3 MiB & 25.5 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 11$ & 7.3 ms & 4.6 ms & 11.7 MiB & 18.2 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 10$ & 9.2 ms & 6.2 ms & 11.3 MiB & 16.7 KB & 128 & -- \\
+\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 8}$} & \textbf{22.5 ms} & \textbf{17.0 ms} & \textbf{14.8 MiB} & \textbf{13.8 KB} & \textbf{128} & \textbf{--} \\
+VOLE-in-the-head, $\tau = 7$   & 59 ms  & 53 ms  & 28.4 MiB & 12.3 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 6$   & 0.24 s  & 0.16 s  & 62.7 MiB & 10.8 KB & 128 & -- \\
 \bottomrule
 \end{tabularx}
 \caption{Proving minikey relation $\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks (\cref{app:voleith}).}
@@ -256,16 +256,17 @@ Once the statement is a single SHA-256 compression, the polylogarithmic proof of
   \item Degree-6 constraints. A plain QuickSilver circuit commits one bit per AND gate, 22.4\,K bits for one SHA-256 block. The prototype tracks every wire as a polynomial in the committed bits and commits a new bit only when a product would exceed degree~6: Ch and Maj stay uncommitted, and carries are re-expressed linearly after each committed sum. That halves the witness to 11.5\,K bits, and the proof with it (47.0\,KB at degree~3, 26.3\,KB at degree~6, both at $\tau = 16$).
   \item The last rounds are free. Because $\sk$ is public, the final values of $a$ and $e$ are fixed by $\sk$ minus the IV. The last four rounds end in constraints against constants rather than in new commitments, and the final feed-forward addition costs nothing. This is a direct dividend of publishing the private key (\cref{sec:shortcut}).
   \item FAEST parameters. $\tau = 16$ and $\tau = 11$ are the ``fast'' and ``small'' choices of FAEST-128, with 128-bit seeds: 128 bits of classical security and NIST category~1 against a quantum adversary. The STARK rows target 100 bits conjectured, so the comparison is, if anything, unfavourable to VOLE-in-the-head.
-  \item FAEST v2 commitment. All $\tau$ vectors share one GGM tree, so an opening reveals the common subtrees once and is capped at $T_\mathrm{open}$ seeds; the prover retries a counter until the opening fits. It also grinds: the top 8 bits of $\Delta$ must be zero, which costs about $2^8$ hashes, so the vectors only have to cover 120 bits and each holds $2^{120/\tau}$ leaves instead of $2^{128/\tau}$. Every PRG call is tweaked under a per-proof IV. Against the FAEST v1 layout this saves 0.4--0.7\,KB and makes the small settings 1.5--3.7$\times$ faster ($\tau = 10$: 58\,ms $\to$ 36\,ms; $\tau = 6$: 18\,s $\to$ 4.9\,s).
+  \item FAEST v2 commitment. All $\tau$ vectors share one GGM tree, so an opening reveals the common subtrees once and is capped at $T_\mathrm{open}$ seeds; the prover retries a counter until the opening fits. It also grinds: the top $w$ bits of $\Delta$ must be zero, which costs about $2^w$ hashes, so the vectors only have to cover $128 - w$ bits and each holds $2^{(128-w)/\tau}$ leaves instead of $2^{128/\tau}$. FAEST uses $w = 8$; we keep it for $\tau \ge 16$ and grind more as $\tau$ falls, since every extra bit halves the leaves: $w = 12$ for $\tau = 10, 11$, $16$ for $\tau = 7, 8$ and $20$ for $\tau = 6$, in parallel. Every PRG call is tweaked under a per-proof IV. Against the FAEST v1 layout this saves 0.4--0.7\,KB and makes the small settings 1.5--3.7$\times$ faster ($\tau = 10$: 58\,ms $\to$ 36\,ms; $\tau = 6$: 18\,s $\to$ 4.9\,s).
   \item FAEST v3 masks. QuickSilver and the VOLE check need nine random field elements with VOLE tags. Built bit by bit, each costs $128(\tau - 1)$ correction bits. In FAEST v3, vector $i$ works modulo its own irreducible polynomial $M_i$ and $\Delta$ is the CRT lift of the vectors' challenges, so the vectors give each mask times $\Delta$ modulo every $M_i$ for free; the rest of the product takes 312 AND gates at one correction bit per gate and mask. The VOLE check becomes FAEST v3's 512-bit VOLEHash over $\F_{2^{128}}$. This saves 0.8\,KB at $\tau = 16$ and 0.5\,KB at $\tau = 11$, and nothing at $\tau = 6$, where a bit-by-bit mask is already cheap. With 22 vectors there are not enough irreducibles of degree 5, so $\tau = 22$ keeps the FAEST v2 masks.
 \end{enumerate}
 
-Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 4.6\,ms, 2.5\,ms and 25.5\,KB, and with $\tau = 11$ 7.3\,ms, 4.7\,ms and 18.1\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{120/\tau}$: $\tau = 10$ gives 16.7\,KB at 10\,ms, $\tau = 8$ gives 13.8\,KB at 33\,ms, $\tau = 7$ 12.4\,KB at 117\,ms, and $\tau = 6$ only 11.0\,KB at 0.61\,s. Expanding the leaves is most of the work at low $\tau$, and it runs on the CPU's AES instructions; with a software AES, $\tau = 6$ took 5\,s. The prover streams the VOLE column sums over the leaves instead of storing them, so memory stays small as well: 215\,MiB at $\tau = 6$, most of it the seed tree.
+Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 4.9\,ms, 2.5\,ms and 25.5\,KB, and with $\tau = 11$ 7.3\,ms, 4.6\,ms and 18.2\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{(128-w)/\tau}$: $\tau = 10$ gives 16.7\,KB at 9\,ms, $\tau = 8$ gives 13.8\,KB at 23\,ms, $\tau = 7$ 12.3\,KB at 59\,ms, and $\tau = 6$ only 10.8\,KB at 0.24\,s. More grinding at low $\tau$ pays for itself: at $\tau = 6$, 20 bits instead of 8 cut the leaves 4$\times$ and the proving time 2.5$\times$. Expanding the leaves is most of the work at low $\tau$, and it runs on the CPU's AES instructions; with a software AES, $\tau = 6$ took 5\,s. The prover streams the VOLE column sums over the leaves instead of storing them, so memory stays small as well: 63\,MiB at $\tau = 6$, most of it the seed tree.
 
 \begin{remarkbox}{Caveats}
 \begin{itemize}[leftmargin=*]
   \item \textbf{Prototype.} Unaudited, no constant-time care.
   \item \textbf{No formal proof for degree 6.} The degree-$d$ QuickSilver variant was not given a security proof here. Degree 6 costs $\log_2 6$ bits in the Schwartz--Zippel term, which stays near $2^{-125}$.
+  \item \textbf{More grinding.} FAEST-128 grinds 7--8 bits; we grind up to 20. A forgery still costs about $2^{128-w}$ tries at $2^w$ hashes each, so $2^{128}$ hash calls, but at $\tau = 6$ only 108 bits of that come from the challenge and the rest rests on the cost of a BLAKE3 call.
   \item \textbf{Longer VOLE hash input.} FAEST v3 proves its VOLEHash bound for up to $2^{12}$ inputs; we hash about 11.5\,K. The same argument gives a consistency error near $2^{-150}$ instead of $2^{-154}$.
   \item \textbf{Linear proof size.} It wins for a one-block relation. On $\Rpkh$, with the curve multiplication and RIPEMD-160, the proof would grow with the circuit and the STARK stays the better choice.
   \item \textbf{Verifier is not succinct.} It re-runs the circuit; for one block that is a few milliseconds.
