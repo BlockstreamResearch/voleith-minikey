@@ -25,6 +25,8 @@ pub struct Crt {
     /// Degree of each tree modulus; `Delta'` holds the residue bits of vector 0, then 1, ...
     pub degs: Vec<usize>,
     pub moduli: Vec<u64>,
+    /// The product of the tree moduli, of degree `n_delta`.
+    pub mtree: u128,
     /// Column `j`: the lift of `Delta'` bit `j`.
     pub wcrt: Vec<u128>,
     /// The lift of each byte value at each byte position of `Delta'`.
@@ -104,7 +106,7 @@ impl Crt {
                 t
             })
             .collect();
-        let mut crt = Crt { n_delta, degs, moduli, wcrt, lift_tab, f, g, w_tree: vec![], w_gate: vec![] };
+        let mut crt = Crt { n_delta, degs, moduli, mtree, wcrt, lift_tab, f, g, w_tree: vec![], w_gate: vec![] };
         crt.solve();
         Some(crt)
     }
@@ -116,6 +118,44 @@ impl Crt {
     /// `Delta` from its residue bits `Delta'`.
     pub fn lift(&self, dp: u128) -> u128 {
         self.lift_tab.iter().enumerate().fold(0, |r, (i, t)| r ^ t[(dp >> (8 * i)) as usize & 0xff])
+    }
+
+    /// Rows per mask block: the largest vector degree.
+    pub fn d0(&self) -> usize {
+        self.degs[0]
+    }
+
+    /// The mask with residues `ulow` (packed like `Delta'`) and top bits `uhi`:
+    /// `lift(ulow) + M_tree * uhi`, uniform when both are.
+    pub fn mask(&self, ulow: u128, uhi: u128) -> u128 {
+        self.lift(ulow) ^ clmul(self.mtree, uhi)
+    }
+
+    /// Shares of the tree products of one mask block, from its rows: for each vector,
+    /// `sum_t x^t row[t] mod M_i` over that vector's bits of the rows (one bit per `Delta'` bit).
+    pub fn tree_shares(&self, rows: &[u128]) -> u128 {
+        let (mut out, mut s) = (0u128, 0);
+        for (&m, &d) in self.moduli.iter().zip(&self.degs) {
+            let acc = (0..d).fold(0u128, |a, t| a ^ (((rows[t] >> s) & ((1 << d) - 1)) << t));
+            out |= pmod(acc, m as u128) << s;
+            s += d;
+        }
+        out
+    }
+
+    /// Free-XOR label of gate `e`: the sum of the label columns its right form selects.
+    pub fn label(&self, e: usize, cols: &[u128]) -> u128 {
+        cols.iter().enumerate().filter(|(j, _)| (self.g[e] >> j) & 1 == 1).fold(0, |a, (_, c)| a ^ c)
+    }
+
+    /// `f_e(u)`, the left input of gate `e`.
+    pub fn left(&self, e: usize, u: u128) -> bool {
+        (self.f[e] & u).count_ones() & 1 == 1
+    }
+
+    /// `g_e(Delta')`, the right input of gate `e`.
+    pub fn right(&self, e: usize, dp: u128) -> bool {
+        (self.g[e] & dp).count_ones() & 1 == 1
     }
 
     /// Products of the residues of `u` and `Delta'` modulo every tree modulus.

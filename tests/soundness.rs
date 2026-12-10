@@ -152,6 +152,9 @@ fn tampered_proofs_are_rejected() {
     let tamper: Vec<(&str, Tamper)> = vec![
         ("IV", Box::new(|q| q.iv_pre[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
+        ("gate correction, QuickSilver mask", Box::new(|q| q.cmult[0][1] ^= 1 << 5)),
+        ("gate correction, VOLE check mask", Box::new(|q| q.cmult[8][4] ^= 1 << 50)),
+        ("missing gate correction row", Box::new(|q| { q.cmult.pop(); })),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
         ("VOLE check u, last word", Box::new(|q| q.u_tilde[3] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
