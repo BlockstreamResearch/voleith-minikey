@@ -109,7 +109,7 @@ RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
   - the VOLE check hashes about 11.5 K elements, while FAEST v3 proves its bound up to 2^12. The same argument gives a hash error near 2^-508 instead of 2^-512, and a consistency error near 2^-150 instead of 2^-154;
   - grinding goes up to 24 bits, against 7 to 8 in FAEST-128. A cheating prover still needs about 2^(128 - w_grind) tries at 2^w_grind hashes each, so 2^128 hash calls, but at `tau <= 5` only 104 bits of that come from the challenge and the rest is BLAKE3 work;
   - the free-XOR labels are 128 dedicated random rows rather than witness bits, and H5 is built on BLAKE3. The CRT gate set is FAEST v3's lambda = 128 set, with the recombination solved by linear algebra rather than taken from the spec's tables.
-- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^125.4 at degree 6 and 2^124.7 at degree 10, for every `tau`; Grover halves that to about 2^62 against a quantum adversary. This is a few bits short of NIST category 1.
+- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^125.4 at degree 6 and 2^124.7 at degree 10, for every `tau`. This is a few bits short of 128.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 
