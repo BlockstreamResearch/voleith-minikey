@@ -32,7 +32,7 @@ fn main() {
             let t_open = v.get(4).copied().unwrap_or(tuned.map_or(128 - w_grind.min(128), |q| q.t_open));
             let p = (3..=5)
                 .contains(&v.len())
-                .then(|| Params { tau: v[0], w_grind, t_open, dmax: v[1], carry_cap: v[2] });
+                .then(|| Params { tau: v[0], w_grind, t_open, dmax: v[1], carry_cap: v[2], crt: Params::crt_supported(v[0], w_grind) });
             match p {
                 Some(p) if p.is_valid() => Some(p),
                 _ => {

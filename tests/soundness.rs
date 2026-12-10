@@ -2,10 +2,10 @@
 
 use voleith_minikey::circuit::{minikey_relation, Core, Ctx};
 use voleith_minikey::minikey::{derive_sk, test_minikey};
-use voleith_minikey::{prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
+use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 2] = [Params::FAST, Params::SMALL];
+const PARAMS: [Params; 3] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -152,9 +152,11 @@ fn tampered_proofs_are_rejected() {
     let tamper: Vec<(&str, Tamper)> = vec![
         ("IV", Box::new(|q| q.iv_pre[0] ^= 1)),
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
+        ("gate correction, QuickSilver mask", Box::new(|q| q.cmult[0][1] ^= 1 << 5)),
+        ("gate correction, VOLE check mask", Box::new(|q| q.cmult[8][4] ^= 1 << 50)),
+        ("missing gate correction row", Box::new(|q| { q.cmult.pop(); })),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
-        ("VOLE check u, last 16 bits", Box::new(|q| q.u_tilde[1] ^= 1)),
-        ("VOLE check u, out of range", Box::new(|q| q.u_tilde[1] ^= 1 << 16)),
+        ("VOLE check u, last word", Box::new(|q| q.u_tilde[3] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
         ("QuickSilver coefficient", Box::new(|q| q.a_tilde[2].0 ^= 1)),
         ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
@@ -205,6 +207,19 @@ fn parameter_selection() {
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
     assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
     assert!(!Params { tau: 121, w_grind: 8, ..Params::FAST }.is_valid());
+    // tau = 22 has no CRT moduli and falls back to plain bits.
+    assert!(!Params::with_tau(22).unwrap().crt);
+    assert!(!Params { tau: 22, ..Params::FAST }.is_valid());
+    assert!(!verify(&Params { crt: false, ..Params::FAST }, &st, &pf), "accepted without CRT");
+}
+
+/// Both ways of forming Delta prove and verify.
+#[test]
+fn crt_and_plain() {
+    for p in [Params::FAST, Params { crt: false, ..Params::FAST }, Params::with_tau(22).unwrap()] {
+        let (st, pf) = prove(&p, WIKI, &[3; 32]).unwrap();
+        assert!(verify(&p, &st, &pf), "{p:?}");
+    }
 }
 
 /// Grinding.
@@ -212,7 +227,7 @@ fn parameter_selection() {
 fn grinding() {
     let msg = [5u8; 32];
     for w in [0, 8, 12] {
-        let p = Params { w_grind: w, t_open: 128 - w, ..Params::FAST };
+        let p = Params { w_grind: w, t_open: 128 - w, crt: Params::crt_supported(16, w), ..Params::FAST };
         let (st, pf) = prove(&p, WIKI, &msg).unwrap();
         assert!(verify(&p, &st, &pf), "w_grind = {w}");
         let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
@@ -220,11 +235,40 @@ fn grinding() {
     }
 }
 
-/// The last 16 bits of the VOLE check are masked by random committed bits, so they are not constant.
+/// Every word of the VOLE check is masked by random committed values, so none is constant
+/// (with CRT, four field masks; without, the last 16 bits too).
 #[test]
 fn vole_check_is_fully_masked() {
+    for p in [Params::FAST, Params { crt: false, ..Params::FAST }] {
+        let ut: Vec<Vec<u128>> = (0..4).map(|_| prove(&p, WIKI, &[1; 32]).unwrap().1.u_tilde).collect();
+        for k in 0..ut[0].len() {
+            let col: Vec<u128> = ut.iter().map(|u| u[k]).collect();
+            assert!(col.iter().any(|&t| t != 0), "{col:?}");
+            assert!(col.windows(2).any(|w| w[0] != w[1]), "{col:?}");
+        }
+    }
+}
+
+/// The label rows are covered by the VOLE check.
+#[test]
+fn tampered_label_rows_are_rejected() {
     let p = Params::FAST;
-    let tails: Vec<u128> = (0..4).map(|_| prove(&p, WIKI, &[1; 32]).unwrap().1.u_tilde[1]).collect();
-    assert!(tails.iter().any(|&t| t != 0), "{tails:?}");
-    assert!(tails.windows(2).any(|w| w[0] != w[1]), "{tails:?}");
+    let (st, pf) = prove(&p, WIKI, &[7; 32]).unwrap();
+    let lab = layout(&p, 30, &st.sk).lab;
+    for j in [lab, lab + 77, lab + 127] {
+        let mut q = pf.clone();
+        q.corrections[3][j / 64] ^= 1 << (j % 64);
+        assert!(!verify(&p, &st, &q), "tampered label row {j} accepted");
+    }
+}
+
+#[test]
+fn tampered_vole_check_without_crt_is_rejected() {
+    let p = Params { crt: false, ..Params::FAST };
+    let (st, pf) = prove(&p, WIKI, &[7; 32]).unwrap();
+    for (k, x) in [(0, 1u128 << 77), (1, 1), (1, 1 << 16)] {
+        let mut q = pf.clone();
+        q.u_tilde[k] ^= x;
+        assert!(!verify(&p, &st, &q), "tampered u_tilde[{k}] ^ {x:#x} accepted");
+    }
 }
