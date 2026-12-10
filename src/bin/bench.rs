@@ -2,8 +2,8 @@
 //!
 //! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind[,t_open]] ...]`
 //! With no configuration: tau in {22, 16, 11, 10, 8} at degree 6, plus the degree-3
-//! circuit at tau 16 for reference. tau = 6 takes seconds and ~10 GiB: ask for it with
-//! `bench 3 6,6,3`.
+//! circuit at tau 16 for reference. Missing `w_grind` and `t_open` come from [`Params::with_tau`].
+//! Smaller tau take longer: `bench 3 6,6,3` takes a quarter of a second per proof, `bench 1 4,6,3` half a minute and 8.5 GiB.
 
 use std::time::{Duration, Instant};
 
@@ -50,7 +50,7 @@ fn main() {
     let minikey = test_minikey(30, 1);
     let msg = [0x42u8; 32];
     println!("threads: {}", rayon::current_num_threads());
-    println!("times are medians of {runs} runs after one warm-up; 128-bit target (FAEST-style parameters)");
+    println!("times are medians of {runs} runs after one warm-up; FAEST-128-style parameters, about 125-bit soundness");
     println!();
     println!("| vectors | leaves per vector | degree | committed bits | constraints | prove | verify | proof size |");
     println!("|---|---|---|---|---|---|---|---|");
@@ -70,7 +70,7 @@ fn main() {
         let lay = layout(&p, minikey.len(), &sk);
         let k = p.max_tree_depth();
         println!(
-            "| {} | 2^{k} | {} | {} | {} | {:.1?} | {:.1?} | {:.1} KB |",
+            "| {} | 2^{k} | {} | {} | {} | {:.1?} | {:.1?} | {:.1} KiB |",
             p.tau, p.dmax, lay.l, lay.n_constraints,
             median(pt[1..].to_vec()), median(vt[1..].to_vec()), size as f64 / 1024.0
         );

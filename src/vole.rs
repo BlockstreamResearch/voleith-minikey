@@ -219,6 +219,11 @@ pub fn convert<G: Fn(usize, &mut [u64]) + Sync>(k: usize, nw: usize, get: G) -> 
         })
 }
 
+/// Bits `from..to` of a bit string (multiples of 128) as 128-bit chunks.
+pub fn chunks(words: &[u64], from: usize, to: usize) -> Vec<u128> {
+    (from / 128..to / 128).map(|c| words[2 * c] as u128 | (words[2 * c + 1] as u128) << 64).collect()
+}
+
 /// 64x64 bit-matrix transpose in place (row i bit j  <->  row j bit i).
 pub fn transpose64(a: &mut [u64; 64]) {
     let mut j = 32;

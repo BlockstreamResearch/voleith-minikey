@@ -37,7 +37,15 @@ pub fn mul_soft(a: u128, b: u128) -> u128 {
     r
 }
 
-/// x86-64: carry-less multiply, detected at run time so that no RUSTFLAGS are needed.
+/// x86-64: whether the CPU has carry-less multiply, detected at run time so that no RUSTFLAGS are needed.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_clmul() -> bool {
+    use std::sync::LazyLock;
+    static CLMUL: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("pclmulqdq"));
+    *CLMUL
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq,sse2")]
 unsafe fn mul_clmul(a: u128, b: u128) -> u128 {
@@ -56,9 +64,7 @@ unsafe fn mul_clmul(a: u128, b: u128) -> u128 {
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn mul_impl(a: u128, b: u128) -> u128 {
-    use std::sync::LazyLock;
-    static CLMUL: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("pclmulqdq"));
-    if *CLMUL {
+    if has_clmul() {
         // SAFETY: the CPU supports PCLMULQDQ (checked above).
         unsafe { mul_clmul(a, b) }
     } else {
@@ -124,9 +130,7 @@ fn clmul64(a: u64, b: u64) -> u128 {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        use std::sync::LazyLock;
-        static CLMUL: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("pclmulqdq"));
-        if *CLMUL {
+        if has_clmul() {
             // SAFETY: the CPU supports PCLMULQDQ (checked above).
             unsafe { clmul64_x86(a, b) }
         } else {

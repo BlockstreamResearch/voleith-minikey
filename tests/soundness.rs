@@ -62,6 +62,30 @@ fn proof_is_bound_to_statement() {
     }
 }
 
+/// Any other sk is rejected rather than panicking: no checked output bit of the circuit is a constant.
+#[test]
+fn every_sk_bit_is_checked() {
+    let p = Params::FAST;
+    let (st, pf) = prove(&p, WIKI, &[2; 32]).unwrap();
+    for j in 0..256 {
+        let mut s = st;
+        s.sk[j / 8] ^= 1 << (j % 8);
+        assert!(!verify(&p, &s, &pf), "sk bit {j}");
+    }
+}
+
+/// Every tuned setting down to `tau = 5` proves and verifies: grinding at 16, 20 and 24 bits, and the CRT tables for them.
+#[test]
+fn tuned_settings_prove_and_verify() {
+    for tau in Params::TAUS.into_iter().filter(|&t| t >= 5) {
+        let p = Params::with_tau(tau).unwrap();
+        let (st, pf) = prove(&p, WIKI, &[1; 32]).unwrap();
+        assert!(verify(&p, &st, &pf), "{p:?}");
+        let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
+        assert!(verify(&p, &st, &back), "{p:?}");
+    }
+}
+
 #[test]
 fn prover_refuses_bad_inputs() {
     assert_eq!(prove(&Params::FAST, b"S123", &[0; 32]).unwrap_err(), Error::BadLength(4));
