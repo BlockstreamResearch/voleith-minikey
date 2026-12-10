@@ -24,19 +24,19 @@ pub struct Crt {
     pub n_delta: usize,
     /// Degree of each tree modulus; `Delta'` holds the residue bits of vector 0, then 1, ...
     pub degs: Vec<usize>,
-    pub moduli: Vec<u64>,
+    moduli: Vec<u64>,
     /// The product of the tree moduli, of degree `n_delta`.
-    pub mtree: u128,
+    mtree: u128,
     /// Column `j`: the lift of `Delta'` bit `j`.
-    pub wcrt: Vec<u128>,
+    wcrt: Vec<u128>,
     /// The lift of each byte value at each byte position of `Delta'`.
     lift_tab: Vec<[u128; 256]>,
     /// Gate `e` multiplies `<f[e], u>` by `<g[e], Delta'>`.
-    pub f: Vec<u128>,
-    pub g: Vec<u128>,
+    f: Vec<u128>,
+    g: Vec<u128>,
     /// Row `r`: output bit `r` as a sum of tree residue bits and of gate outputs.
-    pub w_tree: Vec<u128>,
-    pub w_gate: Vec<Vec<u64>>,
+    w_tree: Vec<u128>,
+    w_gate: Vec<Vec<u64>>,
 }
 
 impl Crt {
@@ -158,8 +158,9 @@ impl Crt {
         (self.g[e] & dp).count_ones() & 1 == 1
     }
 
-    /// Products of the residues of `u` and `Delta'` modulo every tree modulus.
-    pub fn res(&self, u: u128, dp: u128) -> u128 {
+    /// Products of the residues of `u` and `Delta'` modulo every tree modulus (for the tests).
+    #[cfg(test)]
+    fn res(&self, u: u128, dp: u128) -> u128 {
         let (mut out, mut s) = (0u128, 0);
         for (&m, &d) in self.moduli.iter().zip(&self.degs) {
             let a = pmod(u, m as u128);
@@ -170,8 +171,9 @@ impl Crt {
         out
     }
 
-    /// The gate outputs `f_e(u) & g_e(Delta')`, packed in words.
-    pub fn gates(&self, u: u128, dp: u128) -> Vec<u64> {
+    /// The gate outputs `f_e(u) & g_e(Delta')`, packed in words (for the tests).
+    #[cfg(test)]
+    fn gates(&self, u: u128, dp: u128) -> Vec<u64> {
         let mut out = vec![0u64; self.nmult().div_ceil(64)];
         for e in 0..self.nmult() {
             let bit = (self.f[e] & u).count_ones() & (self.g[e] & dp).count_ones() & 1;
@@ -539,8 +541,8 @@ mod tests {
     use super::*;
     use rand::RngExt;
 
-    fn check(tau: usize) {
-        let c = Crt::new(tau, 8).unwrap();
+    fn check(tau: usize, w_grind: usize) {
+        let c = Crt::new(tau, w_grind).unwrap();
         assert_eq!(c.nmult(), 312, "tau = {tau}");
         // The lift has the prescribed residues.
         let mut s = 0;
@@ -574,10 +576,11 @@ mod tests {
         assert_eq!(short(5).len(), 11);
     }
 
+    /// The tables of every tuned setting that uses CRT, at its own grinding.
     #[test]
     fn crt_tables_multiply() {
-        for tau in [16, 11, 10, 8, 6] {
-            check(tau);
+        for p in crate::Params::TAUS.iter().filter_map(|&t| crate::Params::with_tau(t)).filter(|p| p.crt) {
+            check(p.tau, p.w_grind);
         }
     }
 

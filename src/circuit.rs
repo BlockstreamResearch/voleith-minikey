@@ -31,7 +31,7 @@ pub type Word<P> = [Bit<P>; 32];
 pub struct Ctx<C: Core> {
     pub core: C,
     pub dmax: usize,
-    /// Cap on the degree of an uncommitted carry, as a fraction of the budget (tuning knob).
+    /// Cap on the degree of an uncommitted carry (tuning knob, at most `dmax`).
     pub carry_cap: usize,
 }
 
