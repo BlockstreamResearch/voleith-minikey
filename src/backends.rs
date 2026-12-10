@@ -27,6 +27,7 @@ impl Core for WitnessCore {
         self.n_constraints += 1;
         if a.1 { self.ok = false; }
     }
+    fn fail(&mut self) { self.ok = false; }
 }
 
 /// Prover wire: a polynomial in the formal variable X (= Delta), homogeneous of degree `d`.
@@ -38,14 +39,34 @@ pub struct Poly<const N: usize> {
     pub c: [F; N],
 }
 
+/// One random coefficient per constraint, read from the transcript's output as the constraints come.
+pub struct Coeffs {
+    xof: blake3::OutputReader,
+    buf: [u8; 1024],
+    at: usize,
+}
+impl Coeffs {
+    pub fn new(xof: blake3::OutputReader) -> Self {
+        Coeffs { xof, buf: [0; 1024], at: 1024 }
+    }
+    fn next(&mut self) -> F {
+        if self.at == self.buf.len() {
+            self.xof.fill(&mut self.buf);
+            self.at = 0;
+        }
+        self.at += 16;
+        F(u128::from_le_bytes(self.buf[self.at - 16..self.at].try_into().unwrap()))
+    }
+}
+
 pub struct ProverCore<'a, const N: usize> {
     pub w: &'a [bool],
-    pub v: &'a [F],
+    /// The VOLE tags of the committed bits.
+    pub v: &'a [u128],
     pub next: usize,
     pub dmax: usize,
-    /// One random coefficient per constraint: the constraints are combined as sum r_k * c_k.
-    pub r: &'a [F],
-    pub k: usize,
+    /// The constraints are combined as sum r_k * c_k.
+    pub r: Coeffs,
     /// QuickSilver coefficients 0 to `dmax - 1`.
     pub acc: [F; N],
 }
@@ -54,7 +75,7 @@ impl<'a, const N: usize> ProverCore<'a, N> {
         let j = self.next;
         self.next += 1;
         let mut c = [F::ZERO; N];
-        c[0] = self.v[j];
+        c[0] = F(self.v[j]);
         c[1] = F::from_bit(self.w[j]);
         Poly { d: 1, c }
     }
@@ -77,10 +98,22 @@ impl<'a, const N: usize> Core for ProverCore<'a, N> {
         r
     }
     fn mul(&mut self, a: &Poly<N>, b: &Poly<N>) -> Poly<N> {
+        let (da, db) = (a.d as usize, b.d as usize);
         let mut c = [F::ZERO; N];
-        for i in 0..=a.d as usize {
-            for j in 0..=b.d as usize {
+        for i in 0..da {
+            for j in 0..db {
                 c[i + j] += a.c[i] * b.c[j];
+            }
+        }
+        // The top coefficients are the wires' values, which are bits.
+        if a.c[da] != F::ZERO {
+            for j in 0..=db {
+                c[da + j] += b.c[j];
+            }
+        }
+        if b.c[db] != F::ZERO {
+            for i in 0..da {
+                c[i + db] += a.c[i];
             }
         }
         Poly { d: a.d + b.d, c }
@@ -94,23 +127,27 @@ impl<'a, const N: usize> Core for ProverCore<'a, N> {
     }
     fn assert_zero(&mut self, a: &Poly<N>) {
         let s = self.dmax - a.d as usize;
-        let r = self.r[self.k];
-        self.k += 1;
+        let r = self.r.next();
         for m in s..self.dmax {
             self.acc[m] += r * a.c[m - s];
         }
     }
+    // The verifier sees the same constants and rejects.
+    fn fail(&mut self) {}
 }
 
 /// Verifier wire: (degree, value at Delta).
 pub struct VerifierCore<'a> {
-    pub q: &'a [F],
+    /// The VOLE keys of the committed bits, before the witness correction `d`.
+    pub q: &'a [u128],
+    pub d: &'a [u64],
     pub next: usize,
     pub dmax: usize,
-    pub r: &'a [F],
-    pub k: usize,
+    pub r: Coeffs,
     pub delta_pow: [F; DMAX + 1],
     pub acc: F,
+    /// A constraint between constants failed.
+    pub failed: bool,
 }
 impl<'a> Core for VerifierCore<'a> {
     type P = (u8, F);
@@ -129,7 +166,8 @@ impl<'a> Core for VerifierCore<'a> {
     fn input(&mut self, _val: bool) -> Self::P {
         let j = self.next;
         self.next += 1;
-        (1, self.q[j])
+        let q = F(self.q[j]);
+        (1, if (self.d[j / 64] >> (j % 64)) & 1 == 1 { q + self.delta_pow[1] } else { q })
     }
     fn commit(&mut self, a: &Self::P) -> Self::P {
         let n = self.input(false);
@@ -138,7 +176,7 @@ impl<'a> Core for VerifierCore<'a> {
         n
     }
     fn assert_zero(&mut self, a: &Self::P) {
-        self.acc += self.r[self.k] * a.1 * self.delta_pow[self.dmax - a.0 as usize];
-        self.k += 1;
+        self.acc += self.r.next() * a.1 * self.delta_pow[self.dmax - a.0 as usize];
     }
+    fn fail(&mut self) { self.failed = true; }
 }

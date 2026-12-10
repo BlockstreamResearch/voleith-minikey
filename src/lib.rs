@@ -64,8 +64,6 @@ pub struct Params {
     pub t_open: usize,
     /// Degree budget of the constraints, 2 to 10. The settings use 6; 10 gives smaller proofs.
     pub dmax: usize,
-    /// Max degree of an uncommitted carry: 3 at degree 6, 5 at degree 10.
-    pub carry_cap: usize,
     /// FAEST v3's CRT construction: vector `i` works modulo its own irreducible and Delta is
     /// the CRT lift of the vectors' challenges. Needs enough irreducibles of the vector
     /// degrees, which `tau = 22` does not have.
@@ -76,12 +74,12 @@ impl Params {
     /// Default grinding: 2^8 hashes, as in FAEST-128f. Smaller `tau` grind more, see [`Params::with_tau`].
     pub const W_GRIND: usize = 8;
     /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
-    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, carry_cap: 3, crt: true };
+    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, crt: true };
     /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like), 12 grinding bits.
-    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, carry_cap: 3, crt: true };
+    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, crt: true };
     /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
-    /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
-    /// needs a tenth of a second or more; at 4 it needs half a minute and 8 GiB.
+    /// largest proof to the slowest prover and smallest proof. Memory does not depend on it, but time does:
+    /// 5 vectors take under a second and 4 about 16 s.
     pub const TAUS: [usize; 9] = [22, 16, 11, 10, 8, 7, 6, 5, 4];
 
     /// The degree-6 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
@@ -101,7 +99,7 @@ impl Params {
             4 => (24, 101),
             _ => (Self::W_GRIND, 128 - Self::W_GRIND),
         };
-        let p = Params { tau, w_grind, t_open, dmax: 6, carry_cap: 3, crt: false };
+        let p = Params { tau, w_grind, t_open, dmax: 6, crt: false };
         if !p.is_valid() {
             return None;
         }
@@ -118,13 +116,13 @@ impl Params {
     }
 
     /// Whether the parameters are supported: `w_grind <= 24`, `4 <= tau <= 128 - w_grind`,
-    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 10`, `1 <= carry_cap <= dmax`, and `crt` only
+    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 10`, and `crt` only
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {
         self.w_grind <= 24 && self.tau >= 4 && self.tau <= 128 - self.w_grind
             && self.t_open <= 128 - self.w_grind
-            && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
+            && self.dmax >= 2 && self.dmax <= DMAX
             && (!self.crt || Self::crt_supported(self.tau, self.w_grind))
     }
 
@@ -154,9 +152,11 @@ pub struct Statement {
 /// Where everything sits in the VOLE rows.
 #[doc(hidden)]
 pub struct Layout {
-    /// Committed witness bits; rows `0..l`.
+    /// Committed witness bits; rows `w0..w0 + l`.
     pub l: usize,
-    /// `l` rounded up to a multiple of 128.
+    /// The first witness row: 0 without CRT, 128 with it (after the labels).
+    pub w0: usize,
+    /// Without CRT: `l` rounded up to a multiple of 128, the first mask row.
     pub m0: usize,
     /// Without CRT: the end of the bit-by-bit masks, where the VOLE check's own mask starts.
     pub l1: usize,
@@ -178,7 +178,7 @@ pub struct Layout {
 /// whether every constraint holds.
 #[doc(hidden)]
 pub fn witness(p: &Params, minikey: &[u8], len: usize, sk: &[u8; 32]) -> (Vec<bool>, usize, bool) {
-    let mut ctx = Ctx { core: WitnessCore { w: vec![], n_constraints: 0, ok: true }, dmax: p.dmax, carry_cap: p.carry_cap };
+    let mut ctx = Ctx::new(WitnessCore { w: vec![], n_constraints: 0, ok: true }, p.dmax);
     minikey_relation(&mut ctx, minikey, len, sk);
     (ctx.core.w, ctx.core.n_constraints, ctx.core.ok)
 }
@@ -194,17 +194,17 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
     let m0 = l.div_ceil(128) * 128;
     let l1 = m0 + (p.dmax - 1) * 128;
     match p.crt_tables() {
-        // Witness, labels, then dmax - 1 + 4 uncorrected mask blocks of d0 rows.
+        // Labels, witness, then dmax - 1 + 4 uncorrected mask blocks of d0 rows. Nothing is padded.
         Some(c) => {
-            let (lab, d0) = (m0, c.d0());
-            let (nc, mb) = (lab + 128, lab + 128);
+            let (w0, d0) = (128, c.d0());
+            let (nc, mb) = (w0 + l, w0 + l);
             let len = mb + (p.dmax + 3) * d0;
-            Layout { l, m0, l1, lab, nc, mb, d0, len, nw: len.div_ceil(64), n_constraints }
+            Layout { l, w0, m0, l1, lab: 0, nc, mb, d0, len, nw: len.div_ceil(64), n_constraints }
         }
         // Witness, dmax - 1 masks of 128 rows, the 144 rows of the VOLE check; all corrected.
         None => {
             let len = l1 + VOLE_CHECK_BITS;
-            Layout { l, m0, l1, lab: 0, nc: len, mb: 0, d0: 0, len, nw: len.div_ceil(64), n_constraints }
+            Layout { l, w0: 0, m0, l1, lab: 0, nc: len, mb: 0, d0: 0, len, nw: len.div_ceil(64), n_constraints }
         }
     }
 }
@@ -224,29 +224,6 @@ fn hash_vtilde(vt: &[u128]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     for v in vt {
         h.update(&v.to_le_bytes());
-    }
-    *h.finalize().as_bytes()
-}
-
-/// Hash of all leaf commitments, vector by vector, computed in parallel chunks so they are never all stored.
-fn hash_coms<C: Fn(usize, usize, &Seed) -> Com + Sync>(bavc: &Bavc, t: &[Seed], com: C) -> [u8; 32] {
-    const CHUNK: usize = 1 << 14;
-    // Leaf `g` of the concatenation is leaf `g - start[i]` of vector `i`.
-    let mut start = vec![0];
-    for i in 0..bavc.tau() {
-        start.push(start[i] + (1 << bavc.depth(i)));
-    }
-    let n = start[bavc.tau()];
-    let mut h = blake3::Hasher::new();
-    for lo in (0..n).step_by(CHUNK) {
-        let cs: Vec<Com> = (lo..n.min(lo + CHUNK))
-            .into_par_iter()
-            .map(|g| {
-                let i = start.partition_point(|&s| s <= g) - 1;
-                com(i, g - start[i], bavc.leaf(t, i, g - start[i]))
-            })
-            .collect();
-        h.update(cs.as_flattened());
     }
     *h.finalize().as_bytes()
 }
@@ -278,17 +255,21 @@ fn label_cols(cols: &[Vec<u64>], lay: &Layout, n: usize) -> Vec<u128> {
     cols[..n].iter().map(|c| chunks(c, lay.lab, lay.lab + 128)[0]).collect()
 }
 
+/// The Delta challenge for grinding counter `ctr`: one short keyed hash, since grinding computes many.
+fn delta_challenge(key: &[u8; 32], ctr: u32) -> u128 {
+    u128::from_le_bytes(blake3::keyed_hash(key, &ctr.to_le_bytes()).as_bytes()[..16].try_into().unwrap())
+}
+
 /// Whether the top `w_grind` bits of `delta` are zero.
 fn ground(p: &Params, delta: u128) -> bool {
     p.w_grind == 0 || delta >> (128 - p.w_grind) == 0
 }
 
 /// With CRT, maps each VOLE row (one bit per Delta' bit) to its field element.
-fn lift_rows(p: &Params, mut rows: Vec<u128>) -> Vec<u128> {
+fn lift_rows(p: &Params, rows: &mut [u128]) {
     if let Some(c) = p.crt_tables() {
-        rows.par_iter_mut().for_each(|r| *r = c.lift(*r));
+        rows.iter_mut().for_each(|r| *r = c.lift(*r));
     }
-    rows
 }
 
 /// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.
@@ -311,14 +292,14 @@ fn deltas(bavc: &Bavc, delta: u128) -> Vec<usize> {
 
 /// Independent random coefficients for the constraints. Powers of one challenge would let a false
 /// constraint pass with probability n / 2^128; a random linear combination keeps it at 2^-128.
-fn quicksilver_coeffs(tr: &mut Transcript, n: usize) -> Vec<F> {
-    tr.challenge(b"quicksilver", n).into_iter().map(F).collect()
+fn quicksilver_coeffs(tr: &mut Transcript) -> Coeffs {
+    Coeffs::new(tr.challenge_stream(b"quicksilver"))
 }
 
 /// Runs the prover's side of the constraint check: the `dmax` QuickSilver coefficients.
-fn constraint_sums<const N: usize>(p: &Params, w: &[bool], v: &[F], r: &[F], minikey: &[u8], len: usize, sk: &[u8; 32]) -> Vec<F> {
-    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, k: 0, acc: [F::ZERO; N] };
-    let mut ctx = Ctx { core, dmax: p.dmax, carry_cap: p.carry_cap };
+fn constraint_sums<const N: usize>(p: &Params, w: &[bool], v: &[u128], r: Coeffs, minikey: &[u8], len: usize, sk: &[u8; 32]) -> Vec<F> {
+    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, acc: [F::ZERO; N] };
+    let mut ctx = Ctx::new(core, p.dmax);
     minikey_relation(&mut ctx, minikey, len, sk);
     ctx.core.acc[..p.dmax].to_vec()
 }
@@ -346,9 +327,6 @@ pub fn prove_with_witness(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 
     prove_with(p, minikey, sk, msg, w, nc)
 }
 
-/// Per vector: its random string u and its VOLE columns.
-type VectorVole = (Vec<u64>, Vec<Vec<u64>>);
-
 fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
     let len = minikey.len();
     let lay = layout_from(p, w.len(), nc);
@@ -361,30 +339,26 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let mut tr = Transcript::new(p, len, sk, msg, &iv_pre);
     let iv = tr.iv();
 
-    // 1. One GGM tree, leaf commitments, small VOLEs.
-    let tree = bavc.expand(root, &iv);
-    let trees: Vec<VectorVole> = (0..p.tau)
-        .into_par_iter()
-        .map(|i| {
-            let k = bavc.depth(i);
-            convert(k, lay.nw, |x, out| expand_leaf(bavc.leaf(&tree, i, x), &iv, leaf_tweak(i), out))
-        })
-        .collect();
-    let h_com = hash_coms(&bavc, &tree, |i, x, s| leaf_com(&iv, i, x, s));
-    let mut u = trees[0].0.clone();
+    // 1. One GGM tree, walked once: leaf commitments and small VOLEs.
+    let (h_com, sums) = bavc.sums(&bavc.top(Some(root), &iv, None), &iv, lay.nw, None, &[]);
+    let (us, mut cols): (Vec<Vec<u64>>, Vec<Vec<u64>>) = {
+        let (us, cols): (Vec<_>, Vec<_>) = sums.into_iter().map(|s| (s.u, s.cols)).unzip();
+        (us, cols.into_iter().flatten().collect())
+    };
+    let mut u = us[0].clone();
     clear_tail(&mut u, lay.nc);
-    let corrections: Vec<Vec<u64>> = trees[1..]
+    let corrections: Vec<Vec<u64>> = us[1..]
         .iter()
         .map(|t| {
-            let mut c: Vec<u64> = t.0.iter().zip(&u).map(|(a, b)| a ^ b).collect();
+            let mut c: Vec<u64> = t.iter().zip(&u).map(|(a, b)| a ^ b).collect();
             clear_tail(&mut c, lay.nc);
             c
         })
         .collect();
-    let mut cols: Vec<Vec<u64>> = trees.iter().flat_map(|t| t.1.iter().cloned()).collect();
     pad_columns(&mut cols, lay.nw);
-    let raw = columns_to_rows(&cols, 64 * lay.nw);
-    let rows = lift_rows(p, raw.clone());
+    // The rows that all vectors agree on become field elements; with CRT, the mask rows after them stay as they are.
+    let mut rows = columns_to_rows(&cols, 64 * lay.nw);
+    lift_rows(p, &mut rows[..lay.nc]);
     let nm = p.dmax - 1;
 
     // Field masks: dmax - 1 for QuickSilver, then four for the VOLE check with CRT.
@@ -396,9 +370,9 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
                 .map(|m| {
                     let at = lay.mb + m * lay.d0;
                     let (mut ulow, mut s) = (0u128, 0);
-                    for (t, &d) in trees.iter().zip(&c.degs) {
+                    for (t, &d) in us.iter().zip(&c.degs) {
                         for b in 0..d {
-                            ulow |= (bit(&t.0, at + b) as u128) << (s + b);
+                            ulow |= (bit(t, at + b) as u128) << (s + b);
                         }
                         s += d;
                     }
@@ -409,7 +383,6 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
             let a = label_cols(&cols, &lay, c.n_delta);
             let lab_u = chunks(&u, lay.lab, lay.lab + 128)[0];
             let h: Vec<(u32, u32)> = (0..c.nmult())
-                .into_par_iter()
                 .map(|e| {
                     let l0 = c.label(e, &a);
                     (h5(&iv, e, l0), h5(&iv, e, l0 ^ lab_u))
@@ -425,7 +398,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
                     cr[e / 64] |= ((v ^ (h1 >> m) & 1 ^ c.left(e, um) as u32) as u64) << (e % 64);
                 }
                 let at = lay.mb + m * lay.d0;
-                vbar.push(F(c.combine(c.tree_shares(&raw[at..at + lay.d0]), &gv)));
+                vbar.push(F(c.combine(c.tree_shares(&rows[at..at + lay.d0]), &gv)));
                 cm.push(cr);
             }
             (ubar.into_iter().map(F).collect(), vbar, cm)
@@ -446,7 +419,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let (u_tilde, h_v) = if p.crt {
         // Over the field: the committed bits, the labels and the QuickSilver masks, hidden by four more masks.
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let bits = (0..lay.l).chain(lay.lab..lay.lab + 128);
+        let bits = (lay.w0..lay.w0 + lay.l).chain(lay.lab..lay.lab + 128);
         let ut = kos_hash(&key, bits.clone().map(|j| F::from_bit(bit(&u, j))).chain(ustar[..nm].iter().copied()),
             std::array::from_fn(|m| ustar[nm + m]));
         let vt = kos_hash(&key, bits.map(|j| F(rows[j])).chain(vstar[..nm].iter().copied()),
@@ -455,14 +428,14 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     } else {
         // Over GF(2), column by column.
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
-        let vt: Vec<u128> = cols.par_iter().flat_map(|c| vole_hash(c, &lay, &key)).collect();
+        let vt: Vec<u128> = cols.iter().flat_map(|c| vole_hash(c, &lay, &key)).collect();
         (vole_hash(&u, &lay, &key).to_vec(), hash_vtilde(&vt))
     };
 
     // 3. Witness correction.
     let mut d = vec![0u64; lay.l.div_ceil(64)];
     for (j, &b) in w.iter().enumerate() {
-        if b ^ bit(&u, j) {
+        if b ^ bit(&u, lay.w0 + j) {
             d[j / 64] |= 1 << (j % 64);
         }
     }
@@ -471,16 +444,17 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let r = quicksilver_coeffs(&mut tr, lay.n_constraints);
+    let r = quicksilver_coeffs(&mut tr);
+    drop(cols);
 
     // 4. Constraint check.
-    let v: Vec<F> = rows[..lay.l].iter().map(|&x| F(x)).collect();
     // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
     let acc = if p.dmax <= 6 {
-        constraint_sums::<7>(p, &w, &v, &r, minikey, len, sk)
+        constraint_sums::<7>(p, &w, &rows[lay.w0..lay.w0 + lay.l], r, minikey, len, sk)
     } else {
-        constraint_sums::<{ DMAX + 1 }>(p, &w, &v, &r, minikey, len, sk)
+        constraint_sums::<{ DMAX + 1 }>(p, &w, &rows[lay.w0..lay.w0 + lay.l], r, minikey, len, sk)
     };
+    drop(rows);
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
             let mut x = acc[m];
@@ -494,22 +468,26 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     }
     // Grind until Delta has w_grind zero top bits and an opening of at most t_open seeds.
     // Batches of counters are tried in parallel; the first hit in counter order wins, as in a serial loop.
+    // A few hundred hashes are not worth waking the other threads.
     let batch = 1u64 << p.w_grind.clamp(6, 16);
+    let key = tr.delta_key();
+    let hit = |c: u64| {
+        let d = delta_challenge(&key, c as u32);
+        (ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).then_some((c as u32, d))
+    };
     let (ctr, delta) = (0..1u64 << 32)
         .step_by(batch as usize)
         .find_map(|lo| {
-            (lo..(lo + batch).min(1 << 32))
-                .into_par_iter()
-                .map(|c| (c as u32, tr.delta(c as u32)))
-                .find_first(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open)
+            let mut range = lo..(lo + batch).min(1 << 32);
+            if p.w_grind <= 8 { range.find_map(hit) } else { range.into_par_iter().filter_map(hit).find_first(|_| true) }
         })
         .expect("grinding exhausted the counter");
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);
-    let mut nodes = bavc.open(&tree, &ds);
+    let mut nodes = bavc.open(&root, &iv, &ds);
     nodes.resize(p.t_open, [0u8; 16]);
-    let hidden_coms = (0..p.tau).map(|i| leaf_com(&iv, i, ds[i], bavc.leaf(&tree, i, ds[i]))).collect();
+    let hidden_coms = (0..p.tau).map(|i| leaf_com(&iv, i, ds[i], &bavc.node_seed(&root, &iv, bavc.pos(i, ds[i])))).collect();
     let a_tilde = a_tilde[1..].to_vec();
     let nmult = p.crt_tables().map_or(0, |c| c.nmult());
     Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) }
@@ -544,42 +522,32 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     let mut tr = Transcript::new(p, len, sk, msg, &pf.iv_pre);
     let iv = tr.iv();
-    let Some(tree) = bavc.reconstruct(&pf.nodes[..n_open], &ds, &iv) else {
+    let Some(open) = bavc.opening(&pf.nodes[..n_open], &ds) else {
         return false;
     };
 
-    // The verifier's side of the VOLE.
-    let per_tree: Vec<Vec<Vec<u64>>> = (0..p.tau)
-        .into_par_iter()
-        .map(|i| {
-            let k = bavc.depth(i);
-            let di = ds[i];
-            let (_, mut cols) = convert(k, lay.nw, |y, out| {
-                if y == 0 { out.fill(0) } else { expand_leaf(bavc.leaf(&tree, i, y ^ di), &iv, leaf_tweak(i), out) }
-            });
-            if i >= 1 {
-                for (b, col) in cols.iter_mut().enumerate() {
-                    if (di >> b) & 1 == 1 {
-                        for (c, x) in col.iter_mut().zip(&pf.corrections[i - 1]) {
-                            *c ^= x;
-                        }
-                    }
+    // The verifier's side of the VOLE: leaf j of vector i counts for the bits of j ^ Delta_i.
+    let (h_com, sums) = bavc.sums(&bavc.top(None, &iv, Some(&open)), &iv, lay.nw, Some(&open), &pf.hidden_coms);
+    let mut cols: Vec<Vec<u64>> = Vec::with_capacity(128);
+    for (i, s) in sums.into_iter().enumerate() {
+        for (b, mut col) in s.cols.into_iter().enumerate() {
+            if (ds[i] >> b) & 1 == 1 {
+                col.iter_mut().zip(&s.u).for_each(|(c, x)| *c ^= x);
+                if i >= 1 {
+                    col.iter_mut().zip(&pf.corrections[i - 1]).for_each(|(c, x)| *c ^= x);
                 }
             }
-            cols
-        })
-        .collect();
-    let h_com = hash_coms(&bavc, &tree, |i, x, s| if x == ds[i] { pf.hidden_coms[i] } else { leaf_com(&iv, i, x, s) });
-    drop(tree);
-    let mut cols: Vec<Vec<u64>> = per_tree.into_iter().flatten().collect();
+            cols.push(col);
+        }
+    }
     pad_columns(&mut cols, lay.nw);
 
     tr.absorb(&h_com);
     for c in pf.corrections.iter().chain(&pf.cmult) {
         tr.absorb_words(c);
     }
-    let raw = columns_to_rows(&cols, 64 * lay.nw);
-    let rows = lift_rows(p, raw.clone());
+    let mut rows = columns_to_rows(&cols, 64 * lay.nw);
+    lift_rows(p, &mut rows[..lay.nc]);
     let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
     let nm = p.dmax - 1;
 
@@ -590,8 +558,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
                 return false;
             }
             let a = label_cols(&cols, &lay, c.n_delta);
-            let h: Vec<(u32, bool)> =
-                (0..c.nmult()).into_par_iter().map(|e| (h5(&iv, e, c.label(e, &a)), c.right(e, delta))).collect();
+            let h: Vec<(u32, bool)> = (0..c.nmult()).map(|e| (h5(&iv, e, c.label(e, &a)), c.right(e, delta))).collect();
             (0..nm + 4)
                 .map(|m| {
                     let mut gq = vec![0u64; c.nmult().div_ceil(64)];
@@ -600,7 +567,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
                         gq[e / 64] |= b << (e % 64);
                     }
                     let at = lay.mb + m * lay.d0;
-                    F(c.combine(c.tree_shares(&raw[at..at + lay.d0]), &gq))
+                    F(c.combine(c.tree_shares(&rows[at..at + lay.d0]), &gq))
                 })
                 .collect()
         }
@@ -610,14 +577,14 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     // VOLE consistency check: the verifier rebuilds the prover's tags from its keys and u_tilde.
     let h_v = if p.crt {
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let x0 = (0..lay.l).chain(lay.lab..lay.lab + 128).map(|j| F(rows[j])).chain(qstar[..nm].iter().copied());
+        let x0 = (lay.w0..lay.w0 + lay.l).chain(lay.lab..lay.lab + 128).map(|j| F(rows[j])).chain(qstar[..nm].iter().copied());
         let qt = kos_hash(&key, x0, std::array::from_fn(|m| qstar[nm + m]));
         hash_vtilde(&std::array::from_fn::<u128, 4, _>(|j| (qt[j] + F(pf.u_tilde[j]) * dl).0))
     } else {
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
         // Column by column, shifted by u_tilde where Delta has a 1.
         let vt: Vec<u128> = cols
-            .par_iter()
+            .iter()
             .enumerate()
             .flat_map(|(gb, c)| {
                 let mut h = vole_hash(c, &lay, &key);
@@ -635,20 +602,20 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let r = quicksilver_coeffs(&mut tr, lay.n_constraints);
+    let r = quicksilver_coeffs(&mut tr);
+    drop(cols);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
-    let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
     let mut delta_pow = [F::ONE; DMAX + 1];
     for i in 1..=DMAX {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
-    let mut ctx = Ctx {
-        core: VerifierCore { q: &q, next: 0, dmax: p.dmax, r: &r, k: 0, delta_pow, acc: F::ZERO },
-        dmax: p.dmax,
-        carry_cap: p.carry_cap,
-    };
+    let core = VerifierCore { q: &rows[lay.w0..lay.w0 + lay.l], d: &pf.d, next: 0, dmax: p.dmax, r, delta_pow, acc: F::ZERO, failed: false };
+    let mut ctx = Ctx::new(core, p.dmax);
     minikey_relation(&mut ctx, &[], len, sk);
+    if ctx.core.failed {
+        return false;
+    }
     let mut a0 = ctx.core.acc;
     for (&dp, &qm) in delta_pow.iter().zip(&qstar[..nm]) {
         a0 += dp * qm;
@@ -662,5 +629,5 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     for a in &pf.a_tilde {
         tr.absorb(&a.0.to_le_bytes());
     }
-    tr.delta(pf.ctr) == delta
+    delta_challenge(&tr.delta_key(), pf.ctr) == delta
 }

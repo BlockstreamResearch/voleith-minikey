@@ -5,7 +5,7 @@ use voleith_minikey::minikey::{derive_sk, test_minikey};
 use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 10, carry_cap: 5, ..Params::FAST }];
+const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 10, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -115,10 +115,11 @@ impl Core for Check<'_> {
     fn assert_zero(&mut self, a: &Self::P) {
         if a.1 { self.violated += 1; }
     }
+    fn fail(&mut self) { self.violated += 1; }
 }
 
 fn violations(p: &Params, w: &[bool], sk: &[u8; 32]) -> usize {
-    let mut ctx = Ctx { core: Check { w, next: 0, violated: 0 }, dmax: p.dmax, carry_cap: p.carry_cap };
+    let mut ctx = Ctx::new(Check { w, next: 0, violated: 0 }, p.dmax);
     minikey_relation(&mut ctx, &[], 30, sk);
     assert_eq!(ctx.core.next, w.len());
     ctx.core.violated
@@ -295,5 +296,34 @@ fn tampered_vole_check_without_crt_is_rejected() {
         let mut q = pf.clone();
         q.u_tilde[k] ^= x;
         assert!(!verify(&p, &st, &q), "tampered u_tilde[{k}] ^ {x:#x} accepted");
+    }
+}
+
+/// Flipping several committed bits at once never cancels out: some constraint still breaks.
+#[test]
+fn several_flipped_bits_are_caught() {
+    let sk = sk_of(WIKI);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rnd = move || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    for p in [Params::FAST, Params { dmax: 10, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
+        let (w, _, _) = witness(&p, WIKI, 30, &sk);
+        for _ in 0..3000 {
+            let mut bad = w.clone();
+            // Two to five flips, half of the time next to each other, where carries could cancel.
+            let (n, at) = (2 + rnd() % 4, rnd() % w.len());
+            let near = rnd() % 2 == 0;
+            let mut flipped = Vec::new();
+            for _ in 0..n {
+                let j = if near { (at + rnd() % 40) % w.len() } else { rnd() % w.len() };
+                if !flipped.contains(&j) {
+                    flipped.push(j);
+                    bad[j] ^= true;
+                }
+            }
+            assert!(violations(&p, &bad, &sk) > 0, "flips {flipped:?} pass at degree {}", p.dmax);
+        }
     }
 }
