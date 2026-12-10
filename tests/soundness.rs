@@ -5,7 +5,7 @@ use voleith_minikey::minikey::{derive_sk, test_minikey};
 use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 3] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }];
+const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 10, carry_cap: 5, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -204,6 +204,7 @@ fn parameter_selection() {
     // Invalid parameters never verify.
     let (st, pf) = prove(&Params::FAST, WIKI, &[0; 32]).unwrap();
     assert!(!verify(&Params { dmax: 7, ..Params::FAST }, &st, &pf));
+    assert!(!Params { dmax: 11, ..Params::FAST }.is_valid());
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
     assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
     assert!(!Params { tau: 121, w_grind: 8, ..Params::FAST }.is_valid());
