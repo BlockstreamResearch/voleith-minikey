@@ -146,6 +146,8 @@ pub struct Layout {
     pub l: usize,
     pub m0: usize,
     pub l1: usize,
+    /// With CRT: the first of 128 random rows, the free-XOR labels of the mask gates.
+    pub lab: usize,
     pub len: usize,
     pub nw: usize,
     pub n_constraints: usize,
@@ -170,9 +172,10 @@ fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
     assert!(p.dmax >= 2 && p.dmax <= DMAX);
     let m0 = l.div_ceil(128) * 128;
     let l1 = m0 + (p.dmax - 1) * 128;
-    // The VOLE check's masks: 144 bits, or four field masks with CRT.
-    let total = l1 + if p.crt { 4 * 128 } else { VOLE_CHECK_BITS };
-    Layout { l, m0, l1, len: total, nw: total.div_ceil(64), n_constraints }
+    // The VOLE check's masks: 144 bits, or four field masks and the label rows with CRT.
+    let lab = l1 + 4 * 128;
+    let total = if p.crt { lab + 128 } else { l1 + VOLE_CHECK_BITS };
+    Layout { l, m0, l1, lab, len: total, nw: total.div_ceil(64), n_constraints }
 }
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
@@ -578,12 +581,13 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
 
     // 2. VOLE consistency check.
     let (u_tilde, h_v) = if p.crt {
-        // Over the field: the committed bits and the QuickSilver masks, hidden by four more masks.
+        // Over the field: the committed bits, the labels and the QuickSilver masks, hidden by four more masks.
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
         let hide = |w: &dyn Fn(usize) -> F| std::array::from_fn(|m| w(lay.l1 + 128 * m));
-        let ut = kos_hash(&key, (0..lay.l).map(|j| F::from_bit(bit(&u, j))).chain(ustar.iter().copied()),
+        let bits = (0..lay.l).chain(lay.lab..lay.lab + 128);
+        let ut = kos_hash(&key, bits.clone().map(|j| F::from_bit(bit(&u, j))).chain(ustar.iter().copied()),
             hide(&|at| F(chunks(&u, at, at + 128)[0])));
-        let vt = kos_hash(&key, rows[..lay.l].iter().map(|&x| F(x)).chain(vstar.iter().copied()),
+        let vt = kos_hash(&key, bits.map(|j| F(rows[j])).chain(vstar.iter().copied()),
             hide(&|at| mask_elem(&rows, at)));
         (ut.iter().map(|x| x.0).collect::<Vec<_>>(), hash_vtilde(&vt.map(|x| x.0)))
     } else {
@@ -715,7 +719,10 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     // VOLE consistency check: the verifier rebuilds the prover's tags from its keys and u_tilde.
     let h_v = if p.crt {
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let x0 = rows[..lay.l].iter().map(|&x| F(x)).chain((0..p.dmax - 1).map(|m| mask_elem(&rows, lay.m0 + 128 * m)));
+        let x0 = (0..lay.l)
+            .chain(lay.lab..lay.lab + 128)
+            .map(|j| F(rows[j]))
+            .chain((0..p.dmax - 1).map(|m| mask_elem(&rows, lay.m0 + 128 * m)));
         let qt = kos_hash(&key, x0, std::array::from_fn(|m| mask_elem(&rows, lay.l1 + 128 * m)));
         hash_vtilde(&std::array::from_fn::<u128, 4, _>(|j| (qt[j] + F(pf.u_tilde[j]) * dl).0))
     } else {

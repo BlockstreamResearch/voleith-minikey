@@ -2,7 +2,7 @@
 
 use voleith_minikey::circuit::{minikey_relation, Core, Ctx};
 use voleith_minikey::minikey::{derive_sk, test_minikey};
-use voleith_minikey::{prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
+use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
 const PARAMS: [Params; 3] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }];
@@ -243,6 +243,19 @@ fn vole_check_is_fully_masked() {
             assert!(col.iter().any(|&t| t != 0), "{col:?}");
             assert!(col.windows(2).any(|w| w[0] != w[1]), "{col:?}");
         }
+    }
+}
+
+/// The label rows are covered by the VOLE check.
+#[test]
+fn tampered_label_rows_are_rejected() {
+    let p = Params::FAST;
+    let (st, pf) = prove(&p, WIKI, &[7; 32]).unwrap();
+    let lab = layout(&p, 30, &st.sk).lab;
+    for j in [lab, lab + 77, lab + 127] {
+        let mut q = pf.clone();
+        q.corrections[3][j / 64] ^= 1 << (j % 64);
+        assert!(!verify(&p, &st, &q), "tampered label row {j} accepted");
     }
 }
 
