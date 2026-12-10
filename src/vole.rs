@@ -114,9 +114,9 @@ impl Bavc {
         t
     }
 
-    /// The leaf seeds of vector `i`, from a full tree.
-    pub fn leaves(&self, t: &[Seed], i: usize) -> Vec<Seed> {
-        (0..1 << self.depth(i)).map(|j| t[self.pos(i, j)]).collect()
+    /// Seed of leaf `j` of vector `i`, from a full tree.
+    pub fn leaf<'a>(&self, t: &'a [Seed], i: usize, j: usize) -> &'a Seed {
+        &t[self.pos(i, j)]
     }
 
     /// Marks the hidden leaves (`hidden[i]` in vector `i`) and their ancestors.
@@ -146,14 +146,15 @@ impl Bavc {
         self.revealed(&self.marks(hidden)).map(|a| t[a]).collect()
     }
 
-    /// Rebuilds every leaf but the hidden ones from an opening. Returns, per vector, its leaves with the hidden one set to zero,
-    /// or `None` if the opening has the wrong number of seeds.
-    pub fn reconstruct(&self, opening: &[Seed], hidden: &[usize], iv: &Iv) -> Option<Vec<Vec<Seed>>> {
+    /// Rebuilds every leaf but the hidden ones from an opening. Returns the tree with the nodes on the paths to hidden leaves
+    /// set to zero, or `None` if the opening has the wrong number of seeds.
+    pub fn reconstruct(&self, opening: &[Seed], hidden: &[usize], iv: &Iv) -> Option<Vec<Seed>> {
+        // Exactly the unmarked nodes are known: revealed ones and their descendants.
         let m = self.marks(hidden);
-        let mut t: Vec<Option<Seed>> = vec![None; 2 * self.l - 1];
+        let mut t = vec![[0u8; 16]; 2 * self.l - 1];
         let mut it = opening.iter();
         for a in self.revealed(&m) {
-            t[a] = Some(*it.next()?);
+            t[a] = *it.next()?;
         }
         if it.next().is_some() {
             return None;
@@ -163,48 +164,59 @@ impl Bavc {
             let hi = (2 * lo + 1).min(self.l - 1);
             let (head, tail) = t.split_at_mut(2 * lo + 1);
             tail[..2 * (hi - lo)].par_chunks_mut(2).enumerate().for_each(|(x, ch)| {
-                if let Some(s) = head[lo + x] {
-                    let (a, b) = prg2(&s, iv, lo + x);
-                    (ch[0], ch[1]) = (Some(a), Some(b));
+                if !m[lo + x] {
+                    (ch[0], ch[1]) = prg2(&head[lo + x], iv, lo + x);
                 }
             });
             lo = 2 * lo + 1;
         }
-        Some(
-            (0..self.tau)
-                .map(|i| (0..1 << self.depth(i)).map(|j| t[self.pos(i, j)].unwrap_or([0; 16])).collect())
-                .collect(),
-        )
+        Some(t)
     }
 }
 
 /// From leaf vectors r_x (each `nw` words), computes u = sum r_x and the k columns
-/// V_b = sum_{x: bit b of x} r_x, with the binary sum tree (2 * 2^k row XORs).
-/// `get(x, out)` writes r_x into `out`.
+/// V_b = sum_{x: bit b of x} r_x. Streams the leaves depth-first in parallel chunks, keeping one partial sum per level,
+/// so only `k + 1` rows per chunk are live. `get(x, out)` writes r_x into `out`.
 pub fn convert<G: Fn(usize, &mut [u64]) + Sync>(k: usize, nw: usize, get: G) -> (Vec<u64>, Vec<Vec<u64>>) {
-    let n = 1usize << k;
-    let mut buf = vec![0u64; n * nw];
-    buf.par_chunks_mut(nw).enumerate().for_each(|(x, out)| get(x, out));
-    let mut cols = Vec::with_capacity(k);
-    let mut len = n;
-    for _b in 0..k {
-        let mut col = vec![0u64; nw];
-        for j in (1..len).step_by(2) {
-            let row = &buf[j * nw..(j + 1) * nw];
-            for (c, r) in col.iter_mut().zip(row) {
-                *c ^= r;
+    // Chunks of 2^c leaves: enough of them to keep every thread busy.
+    let c = k.saturating_sub(6).max(k.min(4));
+    let xor = |a: &mut [u64], b: &[u64]| a.iter_mut().zip(b).for_each(|(x, y)| *x ^= y);
+    let zero = || (vec![0u64; nw], vec![vec![0u64; nw]; k]);
+    (0..1usize << (k - c))
+        .into_par_iter()
+        .map(|ch| {
+            let (mut u, mut cols) = zero();
+            // stack[b]: sum of the pending left sibling at level b.
+            let mut stack = vec![vec![0u64; nw]; c];
+            let mut cur = vec![0u64; nw];
+            for y in 0..1usize << c {
+                get(ch << c | y, &mut cur);
+                let mut b = 0;
+                while b < c && y >> b & 1 == 1 {
+                    xor(&mut cols[b], &cur);
+                    xor(&mut cur, &stack[b]);
+                    b += 1;
+                }
+                if b < c {
+                    std::mem::swap(&mut stack[b], &mut cur);
+                } else {
+                    // `cur` is the sum of the whole chunk.
+                    for (b, col) in cols.iter_mut().enumerate().skip(c) {
+                        if ch >> (b - c) & 1 == 1 {
+                            xor(col, &cur);
+                        }
+                    }
+                    u = std::mem::take(&mut cur);
+                    cur = vec![0u64; nw];
+                }
             }
-        }
-        cols.push(col);
-        let half = len / 2;
-        for j in 0..half {
-            for w in 0..nw {
-                buf[j * nw + w] = buf[2 * j * nw + w] ^ buf[(2 * j + 1) * nw + w];
-            }
-        }
-        len = half;
-    }
-    (buf[..nw].to_vec(), cols)
+            (u, cols)
+        })
+        .reduce(zero, |(mut u, mut cols), (u2, cols2)| {
+            xor(&mut u, &u2);
+            cols.iter_mut().zip(&cols2).for_each(|(a, b)| xor(a, b));
+            (u, cols)
+        })
 }
 
 /// 64x64 bit-matrix transpose in place (row i bit j  <->  row j bit i).
@@ -255,6 +267,21 @@ mod tests {
         c.encrypt_block(&mut b);
         assert_eq!(b.0, [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]);
     }
+    /// The streamed sums equal u = sum r_x and V_b = sum of r_x with bit b of x set.
+    #[test]
+    fn convert_matches_definition() {
+        let r = |x: usize, w: usize| (x as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(w as u32);
+        for k in [1, 3, 4, 5, 9, 12] {
+            let nw = 3;
+            let (u, cols) = convert(k, nw, |x, out| out.iter_mut().enumerate().for_each(|(w, o)| *o = r(x, w)));
+            let sum = |f: &dyn Fn(usize) -> bool| (0..nw).map(|w| (0..1 << k).filter(|&x| f(x)).fold(0, |a, x| a ^ r(x, w))).collect::<Vec<_>>();
+            assert_eq!(u, sum(&|_| true));
+            for (b, col) in cols.iter().enumerate() {
+                assert_eq!(*col, sum(&|x| x >> b & 1 == 1), "k {k} bit {b}");
+            }
+        }
+    }
+
     #[test]
     fn transpose_is_correct() {
         let mut a = [0u64; 64];
@@ -301,14 +328,10 @@ mod tests {
                 assert_eq!(open.len(), b.open_size(&hidden));
                 assert!(open.len() <= bits);
                 let rec = b.reconstruct(&open, &hidden, &iv).unwrap();
-                for i in 0..tau {
-                    let leaves = b.leaves(&t, i);
-                    for (j, l) in leaves.iter().enumerate() {
-                        if j == hidden[i] {
-                            assert_eq!(rec[i][j], [0; 16]);
-                        } else {
-                            assert_eq!(rec[i][j], *l);
-                        }
+                for (i, &h) in hidden.iter().enumerate() {
+                    for j in 0..1 << b.depth(i) {
+                        let want = if j == h { [0; 16] } else { *b.leaf(&t, i, j) };
+                        assert_eq!(*b.leaf(&rec, i, j), want);
                     }
                 }
                 assert!(b.reconstruct(&open[1..], &hidden, &iv).is_none());

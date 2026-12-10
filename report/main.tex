@@ -10,7 +10,7 @@
 \maketitle
 
 \begin{abstract}
-Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 40.8\,ms with 13.8KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey  under the hologram, so the owner can publish $\sk$ and prove the knowledge of a single SHA-256 preimage. It happens that this one block relation perfectly fits for VOLE-in-the-head construction. On an Apple M4 Pro it can prove the statement in 33.0\,ms with 13.8KB, at 128-bit security margin (the proof size can be reduced more in the cost of proving time and memory required).
 \end{abstract}
 
 \section{How Casascius coins work}
@@ -223,13 +223,13 @@ Prover & Prove & Verify & Peak RSS & Proof size & Security & Speed-up \\
 \midrule
 STARK        & 11 ms   & 1.9 ms  & 22 MB   & 71 KB   & 100 & 12$\times$ \\
 \midrule
-VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 3.9 ms  & 1.7 ms  & 6.8 MiB  & 35.4 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 16$ & 4.8 ms & 2.4 ms & 10.7 MiB & 25.5 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 11$ & 7.4 ms & 5.0 ms & 41.7 MiB & 18.1 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 10$ & 11.1 ms & 8.5 ms & 71.6 MiB & 16.7 KB & 128 & -- \\
-\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 8}$} & \textbf{40.8 ms} & \textbf{40.1 ms} & \textbf{437 MiB} & \textbf{13.8 KB} & \textbf{128} & \textbf{--} \\
-VOLE-in-the-head, $\tau = 7$   & 155 ms  & 166 ms  & 1.6 GiB & 12.4 KB & 128 & -- \\
-VOLE-in-the-head, $\tau = 6$   & 0.94 s  & 0.99 s  & 9.5 GiB & 11.0 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 22$\textsuperscript{*}  & 4.0 ms  & 1.8 ms  & 7.9 MiB  & 35.4 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 16$ & 4.6 ms & 2.5 ms & 8.4 MiB & 25.5 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 11$ & 7.3 ms & 4.7 ms & 10.0 MiB & 18.1 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 10$ & 10.1 ms & 7.1 ms & 11.7 MiB & 16.7 KB & 128 & -- \\
+\textbf{VOLE-in-the-head, $\boldsymbol{\tau = 8}$} & \textbf{33.0 ms} & \textbf{28.1 ms} & \textbf{18.3 MiB} & \textbf{13.8 KB} & \textbf{128} & \textbf{--} \\
+VOLE-in-the-head, $\tau = 7$   & 117 ms  & 110 ms  & 46.2 MiB & 12.4 KB & 128 & -- \\
+VOLE-in-the-head, $\tau = 6$   & 0.61 s  & 0.61 s  & 215 MiB & 11.0 KB & 128 & -- \\
 \bottomrule
 \end{tabularx}
 \caption{Proving minikey relation $\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks (\cref{app:voleith}).}
@@ -260,7 +260,7 @@ Once the statement is a single SHA-256 compression, the polylogarithmic proof of
   \item FAEST v3 masks. QuickSilver and the VOLE check need nine random field elements with VOLE tags. Built bit by bit, each costs $128(\tau - 1)$ correction bits. In FAEST v3, vector $i$ works modulo its own irreducible polynomial $M_i$ and $\Delta$ is the CRT lift of the vectors' challenges, so the vectors give each mask times $\Delta$ modulo every $M_i$ for free; the rest of the product takes 312 AND gates at one correction bit per gate and mask. The VOLE check becomes FAEST v3's 512-bit VOLEHash over $\F_{2^{128}}$. This saves 0.8\,KB at $\tau = 16$ and 0.5\,KB at $\tau = 11$, and nothing at $\tau = 6$, where a bit-by-bit mask is already cheap. With 22 vectors there are not enough irreducibles of degree 5, so $\tau = 22$ keeps the FAEST v2 masks.
 \end{enumerate}
 
-Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 4.8\,ms, 2.4\,ms and 25.5\,KB, and with $\tau = 11$ 7.4\,ms, 5.0\,ms and 18.1\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{120/\tau}$: $\tau = 10$ gives 16.7\,KB at 11\,ms, $\tau = 8$ gives 13.8\,KB at 41\,ms, $\tau = 7$ 12.4\,KB at 155\,ms and 1.6\,GiB, and $\tau = 6$ only 11.0\,KB at 0.94\,s. Expanding the leaves is most of the work at low $\tau$, and it runs on the CPU's AES instructions; with a software AES, $\tau = 6$ took 5\,s. Time is no longer the limit below $\tau = 8$: memory is, at 9.5\,GiB for $\tau = 6$.
+Measured on the same Apple M4 Pro (\cref{tab:mini}), the hand-written STARK proves $\Rmini$ in 11\,ms, verifies in 1.9\,ms and produces 71\,KB; VOLE-in-the-head with $\tau = 16$ takes 4.6\,ms, 2.5\,ms and 25.5\,KB, and with $\tau = 11$ 7.3\,ms, 4.7\,ms and 18.1\,KB. Lowering $\tau$ shrinks the proof further but the vectors grow as $2^{120/\tau}$: $\tau = 10$ gives 16.7\,KB at 10\,ms, $\tau = 8$ gives 13.8\,KB at 33\,ms, $\tau = 7$ 12.4\,KB at 117\,ms, and $\tau = 6$ only 11.0\,KB at 0.61\,s. Expanding the leaves is most of the work at low $\tau$, and it runs on the CPU's AES instructions; with a software AES, $\tau = 6$ took 5\,s. The prover streams the VOLE column sums over the leaves instead of storing them, so memory stays small as well: 215\,MiB at $\tau = 6$, most of it the seed tree.
 
 \begin{remarkbox}{Caveats}
 \begin{itemize}[leftmargin=*]
