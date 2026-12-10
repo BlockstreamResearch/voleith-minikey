@@ -75,10 +75,10 @@ impl Params {
     pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, carry_cap: 3, crt: true };
     /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
-    /// needs a tenth of a second or more.
-    pub const TAUS: [usize; 7] = [22, 16, 11, 10, 8, 7, 6];
+    /// needs a tenth of a second or more; at 4 it needs half a minute and 8 GiB.
+    pub const TAUS: [usize; 9] = [22, 16, 11, 10, 8, 7, 6, 5, 4];
 
-    /// The degree-6 setting with `tau` vectors (any `tau` in `6..=120`), with CRT whenever `tau` allows it.
+    /// The degree-6 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
     /// For [`Params::TAUS`], `w_grind` and `t_open` are tuned: smaller `tau` grind more, which halves the
     /// vectors per extra bit, and `t_open` is about the median opening, so grinding retries twice on average.
     /// Other values of `tau` use the default grinding and never reject an opening.
@@ -91,6 +91,8 @@ impl Params {
             8 => (16, 106),
             7 => (16, 107),
             6 => (20, 104),
+            5 => (24, 101),
+            4 => (24, 101),
             _ => (Self::W_GRIND, 128 - Self::W_GRIND),
         };
         let p = Params { tau, w_grind, t_open, dmax: 6, carry_cap: 3, crt: false };
@@ -102,19 +104,19 @@ impl Params {
 
     /// Whether `tau` vectors and `w_grind` grinding bits allow the CRT construction.
     pub fn crt_supported(tau: usize, w_grind: usize) -> bool {
-        w_grind <= 24 && tau >= 6 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
+        w_grind <= 24 && tau >= 4 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
     }
 
     fn crt_tables(&self) -> Option<std::sync::Arc<crt::Crt>> {
         if self.crt { crt::Crt::get(self.tau, self.w_grind) } else { None }
     }
 
-    /// Whether the parameters are supported: `w_grind <= 24`, `6 <= tau <= 128 - w_grind`,
-    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 6`, `1 <= carry_cap <= dmax`, and `crt` only
+    /// Whether the parameters are supported: `w_grind <= 24`, `4 <= tau <= 128 - w_grind`,
+    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 10`, `1 <= carry_cap <= dmax`, and `crt` only
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {
-        self.w_grind <= 24 && self.tau >= 6 && self.tau <= 128 - self.w_grind
+        self.w_grind <= 24 && self.tau >= 4 && self.tau <= 128 - self.w_grind
             && self.t_open <= 128 - self.w_grind
             && self.dmax >= 2 && self.dmax <= DMAX && self.carry_cap >= 1 && self.carry_cap <= self.dmax
             && (!self.crt || Self::crt_supported(self.tau, self.w_grind))
@@ -559,6 +561,20 @@ fn deltas(bavc: &Bavc, delta: u128) -> Vec<usize> {
         .collect()
 }
 
+/// Independent random coefficients for the constraints. Powers of one challenge would let a false
+/// constraint pass with probability n / 2^128; a random linear combination keeps it at 2^-128.
+fn quicksilver_coeffs(tr: &mut Transcript, n: usize) -> Vec<F> {
+    tr.challenge(b"quicksilver", n).into_iter().map(F).collect()
+}
+
+/// Runs the prover's side of the constraint check: the `dmax` QuickSilver coefficients.
+fn constraint_sums<const N: usize>(p: &Params, w: &[bool], v: &[F], r: &[F], minikey: &[u8], len: usize, sk: &[u8; 32]) -> Vec<F> {
+    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, k: 0, acc: [F::ZERO; N] };
+    let mut ctx = Ctx { core, dmax: p.dmax, carry_cap: p.carry_cap };
+    minikey_relation(&mut ctx, minikey, len, sk);
+    ctx.core.acc[..p.dmax].to_vec()
+}
+
 /// Proves in zero knowledge that the prover knows `minikey` with `SHA256(minikey) = sk`,
 /// bound to `msg`. Returns the public statement and the proof.
 ///
@@ -707,17 +723,16 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
+    let r = quicksilver_coeffs(&mut tr, lay.n_constraints);
 
     // 4. Constraint check.
     let v: Vec<F> = rows[..lay.l].iter().map(|&x| F(x)).collect();
-    let mut ctx = Ctx {
-        core: ProverCore { w: &w, v: &v, next: 0, dmax: p.dmax, chi, acc: [F::ZERO; DMAX] },
-        dmax: p.dmax,
-        carry_cap: p.carry_cap,
+    // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
+    let acc = if p.dmax <= 6 {
+        constraint_sums::<7>(p, &w, &v, &r, minikey, len, sk)
+    } else {
+        constraint_sums::<{ DMAX + 1 }>(p, &w, &v, &r, minikey, len, sk)
     };
-    minikey_relation(&mut ctx, minikey, len, sk);
-    let acc = ctx.core.acc;
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
             let mut x = acc[m];
@@ -872,7 +887,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let chi = F(tr.challenge(b"quicksilver", 1)[0]);
+    let r = quicksilver_coeffs(&mut tr, lay.n_constraints);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
     let q: Vec<F> = (0..lay.l).map(|j| if bit(&pf.d, j) { F(rows[j]) + dl } else { F(rows[j]) }).collect();
@@ -881,7 +896,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
     let mut ctx = Ctx {
-        core: VerifierCore { q: &q, next: 0, dmax: p.dmax, chi, delta_pow, acc: F::ZERO },
+        core: VerifierCore { q: &q, next: 0, dmax: p.dmax, r: &r, k: 0, delta_pow, acc: F::ZERO },
         dmax: p.dmax,
         carry_cap: p.carry_cap,
     };
