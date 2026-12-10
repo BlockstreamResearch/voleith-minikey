@@ -10,7 +10,7 @@
 \maketitle
 
 \begin{abstract}
-Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey under a hologram, so the owner can publish $\sk$ and prove knowledge of a single SHA-256 preimage. This relation, which consists only of a single sha compression call, fits VOLE-in-the-head perfectly. On an Apple M4 Pro the statement can be proven in 59\,ms with a 12.3KiB proof at about 125-bit security. The proof can be made even smaller (the practical bound is 7.2KB) at the cost of proving time and memory.
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey under a hologram, so the owner can publish $\sk$ and prove knowledge of a single SHA-256 preimage. This relation, which consists of one SHA-256 compression call, fits VOLE-in-the-head perfectly. On an Apple M4 Pro the statement can be proven in 59\,ms with a 12.3KiB proof at about 125-bit security. The proof can be made even smaller (down to 7.9KiB, or 7.2KiB with degree-10 constraints) at the cost of proving time and memory.
 \end{abstract}
 
 \section{How Casascius coins work}
@@ -229,10 +229,10 @@ VOLE-in-the-head: \\
 \textbf{\quad $\boldsymbol{\tau = 7}$} & \textbf{59 ms} & \textbf{53 ms} & \textbf{28.4 MiB} & \textbf{12.3 KiB} & \textbf{10.9 KiB} & \textbf{125} \\
 \quad $\tau = 6$   & 0.24 s  & 0.16 s  & 62.7 MiB & 10.8 KiB & 9.6 KiB & 125 \\
 \quad $\tau = 5$   & 2.2 s  & 0.98 s  & 319 MiB & 9.3 KiB & 8.4 KiB & 125 \\
-\quad $\tau = 4$   & 35 s  & 29 s  & 8.5 GiB & 7.9 KiB & 7.2 KiB & 125 \\
+\quad $\tau = 4$   & 29 s  & 29 s  & 8.5 GiB & 7.9 KiB & 7.2 KiB & 125 \\
 \bottomrule
 \end{tabularx}
-\caption{$\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks. \textsuperscript{\dag}Proof size with a degree budget of 10 instead of 6, proving up to 1ms slower at $\tau \ge 16$ and slightly faster at $\tau \le 8$. \textsuperscript{\ddag}Bits of classical security, counted in hash calls with grinding included. VOLE-in-the-head: $2^{128}/d$ for the $d$ bad values of $\Delta$, so 125 at degree 6 and 124 at degree 10, same for every $\tau$. STARK: conjectured soundness; the proven bound is 59 bits.}
+\caption{$\Rmini$ on an Apple M4 Pro. \textsuperscript{*}Without CRT masks: 22 vectors need more irreducible polynomials of degree 5 than there are. \textsuperscript{\dag}Proof size with a degree budget of 10 instead of 6, proving up to 1ms slower at $\tau \ge 16$ and slightly faster at $\tau \le 8$. \textsuperscript{\ddag}Bits of classical security, counted in hash calls with grinding included. VOLE-in-the-head: $2^{128}/d$ for the $d$ bad values of $\Delta$, so 125 at degree 6 and 124 at degree 10, same for every $\tau$. STARK: conjectured soundness; the proven bound is 59 bits.}
 \label{tab:mini}
 \end{table}
 
@@ -268,7 +268,7 @@ Once the minikey statement is a single SHA-256 compression, the polylogarithmic 
 \cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(l){7-9}
 Step & Prove & Proof & Prove & Proof & RSS & Prove & Proof & RSS \\
 \midrule
-Init (FAEST v1) & 7.2 ms & 26.9 KiB & 2.1 s & 12.9 KiB & 3.7 GiB & -- & -- & -- \\
+Init (FAEST v1-like) & 7.2 ms & 26.9 KiB & 2.1 s & 12.9 KiB & 3.7 GiB & -- & -- & -- \\
 1. FAEST v2 tree & 7.0 ms & 26.3 KiB & 0.95 s & 12.6 KiB & 1.7 GiB & -- & -- & -- \\
 2. FAEST v3 masks & 7.0 ms & 25.5 KiB & 0.91 s & 12.5 KiB & 1.6 GiB & -- & -- & -- \\
 3. Hardware AES & 4.7 ms & 25.5 KiB & 159 ms & 12.5 KiB & 1.6 GiB & -- & -- & -- \\
