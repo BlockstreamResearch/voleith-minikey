@@ -10,7 +10,7 @@
 \maketitle
 
 \begin{abstract}
-Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey under a hologram, so the owner can publish $\sk$ and prove knowledge of a single SHA-256 preimage. This relation, which consists of one SHA-256 compression call, fits VOLE-in-the-head perfectly. On an Apple M4 Pro the statement can be proven in 28\,ms with a 8.8KiB proof at about 125-bit security. The proof can be made even smaller (down to 5.8KiB, or 5.2KiB with degree-10 constraints) at the cost of proving time.
+Proving a full P2PKH relation for a rescue protocol is not cheap. Casascius coins allow for a shortcut: the private key is just $\SHA$ of a minikey under a hologram, so the owner can publish $\sk$ and prove knowledge of a single SHA-256 preimage. This relation, which consists of one SHA-256 compression call, fits VOLE-in-the-head perfectly. On an Apple M4 Pro the statement can be proven in 0.11s with a 7.8KiB proof at about 125-bit security. The proof can be made even smaller (down to 5.8KiB, or 5.2KiB with degree-10 constraints) at the cost of proving time.
 \end{abstract}
 
 \section{How Casascius coins work}
@@ -226,8 +226,8 @@ VOLE-in-the-head: \\
 \quad $\tau = 11$ & 4.7 ms & 2.8 ms & 6.1 MiB & 12.5 KiB & 10.4 KiB & 125 \\
 \quad $\tau = 10$ & 5.4 ms & 3.4 ms & 6.2 MiB & 11.6 KiB & 9.7 KiB & 125 \\
 \quad $\tau = 8$ & 11.5 ms & 8.2 ms & 6.5 MiB & 9.7 KiB & 8.2 KiB & 125 \\
-\textbf{\quad $\boldsymbol{\tau = 7}$} & \textbf{28 ms} & \textbf{25 ms} & \textbf{6.9 MiB} & \textbf{8.8 KiB} & \textbf{7.5 KiB} & \textbf{125} \\
-\quad $\tau = 6$   & 0.11 s  & 87 ms  & 7.2 MiB & 7.8 KiB & 6.7 KiB & 125 \\
+\quad $\tau = 7$ & 28 ms & 25 ms & 6.9 MiB & 8.8 KiB & 7.5 KiB & 125 \\
+\textbf{\quad $\boldsymbol{\tau = 6}$} & \textbf{0.11 s} & \textbf{87 ms} & \textbf{7.2 MiB} & \textbf{7.8 KiB} & \textbf{6.7 KiB} & \textbf{125} \\
 \quad $\tau = 5$   & 0.7 s  & 0.54 s  & 7.2 MiB & 6.8 KiB & 5.9 KiB & 125 \\
 \quad $\tau = 4$   & 16 s  & 16 s  & 7.2 MiB & 5.8 KiB & 5.2 KiB & 125 \\
 \bottomrule
@@ -264,18 +264,18 @@ Once the minikey statement is a single SHA-256 compression, the polylogarithmic 
 \centering\small
 \begin{tabularx}{\linewidth}{@{}X cc ccc ccc@{}}
 \toprule
- & \multicolumn{2}{c}{$\tau = 16$} & \multicolumn{3}{c}{$\tau = 7$} & \multicolumn{3}{c}{$\tau = 4$} \\
+ & \multicolumn{2}{c}{$\tau = 16$} & \multicolumn{3}{c}{$\tau = 6$} & \multicolumn{3}{c}{$\tau = 4$} \\
 \cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(l){7-9}
 Step & Prove & Proof & Prove & Proof & RSS & Prove & Proof & RSS \\
 \midrule
-Init (FAEST v1-like) & 7.2 ms & 26.9 KiB & 2.1 s & 12.9 KiB & 3.7 GiB & -- & -- & -- \\
-1. FAEST v2 tree & 7.0 ms & 26.3 KiB & 0.95 s & 12.6 KiB & 1.7 GiB & -- & -- & -- \\
-2. FAEST v3 masks & 7.0 ms & 25.5 KiB & 0.91 s & 12.5 KiB & 1.6 GiB & -- & -- & -- \\
-3. Hardware AES & 4.7 ms & 25.5 KiB & 159 ms & 12.5 KiB & 1.6 GiB & -- & -- & -- \\
-4. Streaming & 4.7 ms & 25.5 KiB & 114 ms & 12.4 KiB & 45 MiB & -- & -- & -- \\
-5. Grinding per $\tau$ & 5.1 ms & 25.5 KiB & 60 ms & 12.3 KiB & 26 MiB & 31 s & 7.9 KiB & 8.5 GiB \\
-6--7. Coefficients & 5.1 ms & 25.5 KiB & 59 ms & 12.3 KiB & 27 MiB & 29 s & 7.9 KiB & 8.5 GiB \\
-8--9. Carry-save & 3.6 ms & 17.3 KiB & 28 ms & 8.8 KiB & 6.9 MiB & 16 s & 5.8 KiB & 7.2 MiB \\
+Init (FAEST v1-like) & 7.2 ms & 26.9 KiB & 21 s & 11.4 KiB & 24.7 GiB & -- & -- & -- \\
+1. FAEST v2 tree & 7.0 ms & 26.3 KiB & 5.9 s & 11.0 KiB & 9.9 GiB & -- & -- & -- \\
+2. FAEST v3 masks & 7.0 ms & 25.5 KiB & 5.3 s & 11.0 KiB & 9.6 GiB & -- & -- & -- \\
+3. Hardware AES & 4.7 ms & 25.5 KiB & 1.0 s & 11.0 KiB & 9.6 GiB & -- & -- & -- \\
+4. Streaming & 4.7 ms & 25.5 KiB & 0.71 s & 11.0 KiB & 215 MiB & -- & -- & -- \\
+5. Grinding per $\tau$ & 5.1 ms & 25.5 KiB & 0.23 s & 10.8 KiB & 62 MiB & 31 s & 7.9 KiB & 8.5 GiB \\
+6--7. Coefficients & 5.1 ms & 25.5 KiB & 0.21 s & 10.8 KiB & 63 MiB & 29 s & 7.9 KiB & 8.5 GiB \\
+8--9. Carry-save & 3.6 ms & 17.3 KiB & 0.11 s & 7.8 KiB & 7.2 MiB & 16 s & 5.8 KiB & 7.2 MiB \\
 \bottomrule
 \end{tabularx}
 \label{tab:history}
@@ -284,16 +284,16 @@ Init (FAEST v1-like) & 7.2 ms & 26.9 KiB & 2.1 s & 12.9 KiB & 3.7 GiB & -- & -- 
 \begin{enumerate}
   \item \textbf{FAEST v2 commitment}. An initial version had $\tau$ separate GGM trees and opened each one in full but one leaf. FAEST v2 makes all vectors the interleaved leaves of one tree, so an opening reveals shared subtrees once; it is capped at $T_\mathrm{open}$ seeds and the prover retries a counter until $\Delta$ fits the cap. The same counter grinds: the top $w = 8$ bits of $\Delta$ must be zero, so the vectors cover only 120 bits and hold half the leaves.
   \item \textbf{FAEST v3 masks}. QuickSilver and the VOLE check need nine random field elements with VOLE tags. Built bit by bit, each costs $128(\tau - 1)$ correction bits. In FAEST v3, vector $i$ works modulo its own irreducible polynomial $M_i$ and $\Delta$ is the CRT lift of the vectors' challenges, so the vectors give each mask times $\Delta$ modulo every $M_i$ for free; the rest of the product takes 312 AND gates, evaluated free-XOR style on 128 random label rows at one correction bit per gate and mask.
-  \item \textbf{Hardware AES}. Expanding the tree and the leaves is AES. Version 0.9 of the \texttt{aes} crate picks the CPU's AES instructions at run time, where 0.8 ran a software AES unless built with a configuration flag. For example, proving gets 1.5$\times$ faster at $\tau = 16$ and 5.8$\times$ at $\tau = 7$.
-  \item \textbf{Streaming the VOLE}. The prover used to store every expanded leaf and then sum them into the VOLE columns. Now each thread walks its leaves depth-first and keeps one partial sum per tree level, so only a few rows are live at a time; the verifier does the same, no copies of the leaves or of the tree are kept, and the leaf commitments are hashed in parallel chunks. Memory at $\tau = 7$ falls from 1.6GiB to 45MiB.
-  \item \textbf{More grinding at small $\tau$}. Each grinding bit halves the leaves, so smaller $\tau$ grind more: 12 bits at $\tau = 10, 11$, 16 at $\tau = 7, 8$, 20 at $\tau = 6$ and 24 at $\tau = 4, 5$. The grinding hashes run in parallel batches, and $T_\mathrm{open}$ is set at the median opening, so the prover retries about twice. $\tau = 7$ proves 1.9$\times$ faster in this case, and even $\tau = 4$ becomes feasible.
+  \item \textbf{Hardware AES}. Expanding the tree and the leaves is AES. Version 0.9 of the \texttt{aes} crate picks the CPU's AES instructions at run time, where 0.8 ran a software AES unless built with a configuration flag. For example, proving gets 1.5$\times$ faster at $\tau = 16$ and 5.3$\times$ at $\tau = 6$.
+  \item \textbf{Streaming the VOLE}. The prover used to store every expanded leaf and then sum them into the VOLE columns. Now each thread walks its leaves depth-first and keeps one partial sum per tree level, so only a few rows are live at a time; the verifier does the same, no copies of the leaves or of the tree are kept, and the leaf commitments are hashed in parallel chunks. Memory at $\tau = 6$ falls from 9.6GiB to 215MiB.
+  \item \textbf{More grinding at small $\tau$}. Each grinding bit halves the leaves, so smaller $\tau$ grind more: 12 bits at $\tau = 10, 11$, 16 at $\tau = 7, 8$, 20 at $\tau = 6$ and 24 at $\tau = 4, 5$. The grinding hashes run in parallel batches, and $T_\mathrm{open}$ is set at the median opening, so the prover retries about twice. $\tau = 6$ proves 3.1$\times$ faster in this case, and even $\tau = 4$ becomes feasible.
   \item \textbf{Wires sized to the degree}. A prover wire is a polynomial in $\Delta$ with one coefficient per degree, copied at every gate. Its array is sized for the budget in use, so the optional degree budget of 10 (9.5K committed bits, 9-14\% smaller proofs) costs the default nothing.
   \item \textbf{One coefficient per constraint}. Plain QuickSilver batches the $n \approx 11.5$K constraints with powers of one challenge, which leaves an $n/2^{128} \approx 2^{-114.5}$ chance for a false constraint; a cheating prover can retry it, because that challenge comes before $\Delta$. Independent coefficients drawn from the transcript bring it down to $2^{-128}$. The proof keeps its size; drawing the 11.5K coefficients costs about 0.2ms at $\tau = 16$.
-  \item \textbf{Carry-save adders}. Each addition mod $2^{32}$ is one carry-save tree over all its operands, and only its output word $z$ is committed. Once $z = x \oplus y \oplus w$ is a constraint, the last carry of each column is $(x \oplus y)(z \oplus x) \oplus y$, which leaves out the operand $w$ of highest degree. A round then costs 32 bits each for the schedule word and the new $a$ and $e$, plus one committed partial sum for $e$, whose six operands would need degree 10. The witness falls from 11.5K to 7.3K bits (5.6K at degree 10), and the proof by a third: 25.5KiB to 17.3KiB at $\tau = 16$, 12.3KiB to 8.8KiB at $\tau = 7$.
-  \item \textbf{Streamed tree}. The GGM tree is no longer stored either: up to 1024 subtrees are walked depth-first in parallel, each thread keeping a path of seeds, a batch of leaf seeds and the partial sums of its vector, and the leaf commitments are hashed as they come. Memory stays near 7MiB at every $\tau$; at $\tau = 4$ it falls from 8.5GiB. Together with the smaller witness, $\tau = 7$ proves 2.1$\times$ faster and $\tau = 4$ 1.8$\times$.
+  \item \textbf{Carry-save adders}. Each addition mod $2^{32}$ is one carry-save tree over all its operands, and only its output word $z$ is committed. Once $z = x \oplus y \oplus w$ is a constraint, the last carry of each column is $(x \oplus y)(z \oplus x) \oplus y$, which leaves out the operand $w$ of highest degree. A round then costs 32 bits each for the schedule word and the new $a$ and $e$, plus one committed partial sum for $e$, whose six operands would need degree 10. The witness falls from 11.5K to 7.3K bits (5.6K at degree 10), and the proof by a third: 25.5KiB to 17.3KiB at $\tau = 16$, 10.8KiB to 7.8KiB at $\tau = 6$.
+  \item \textbf{Streamed tree}. The GGM tree is no longer stored either: up to 1024 subtrees are walked depth-first in parallel, each thread keeping a path of seeds, a batch of leaf seeds and the partial sums of its vector, and the leaf commitments are hashed as they come. Memory stays near 7MiB at every $\tau$; at $\tau = 4$ it falls from 8.5GiB. Together with the smaller witness, $\tau = 6$ proves 1.9$\times$ faster and $\tau = 4$ 1.8$\times$.
 \end{enumerate}
 
-Across all steps, $\tau = 7$ proves 75$\times$ faster in 1/550 of the memory; $\tau = 6$ went from 18s and 24.7GiB to 0.11s and 7.2MiB.
+Across all steps, $\tau = 6$ went from 21s and 24.7GiB to 0.11s and 7.2MiB: about 190$\times$ faster in 1/3500 of the memory.
 
 \begin{remarkbox}{Caveats}
 \begin{itemize}[leftmargin=*]

@@ -92,7 +92,7 @@ Apple M4 Pro, 30-character minikey:
 | 10 | 2^11 to 2^12 | 6 | 7 328 | 5.4 ms | 3.4 ms | 11.6 KiB | 6.2 MiB |
 | 8 | 2^14 | 6 | 7 328 | 11.5 ms | 8.2 ms | 9.7 KiB | 6.5 MiB |
 | 7 | 2^16 | 6 | 7 328 | 28 ms | 25 ms | 8.8 KiB | 6.9 MiB |
-| 6 | 2^18 | 6 | 7 328 | 0.11 s | 87 ms | 7.8 KiB | 7.2 MiB |
+| **6** | **2^18** | **6** | **7 328** | **0.11 s** | **87 ms** | **7.8 KiB** | **7.2 MiB** |
 | 5 | 2^20 to 2^21 | 6 | 7 328 | 0.7 s | 0.54 s | 6.8 KiB | 7.2 MiB |
 | 4 | 2^26 | 6 | 7 328 | 16 s | 16 s | 5.8 KiB | 7.2 MiB |
 | 16, degree 2 | 2^7 to 2^8 | 2 | 22 418 | 5.9 ms | 4.1 ms | 46.6 KiB | 6.2 MiB |
@@ -114,7 +114,7 @@ AES runs on the CPU's AES instructions (ARMv8 or AES-NI), which `aes` 0.9 picks 
 cargo test --release
 cargo run --release --bin bench -- 11              # all settings above with tau >= 6
 cargo run --release --bin bench -- 11 16,6         # tau,dmax[,w_grind[,t_open]]
-cargo run --release --bin bench -- 11 7,10         # tau = 7 at degree 10
+cargo run --release --bin bench -- 11 6,10         # tau = 6 at degree 10
 cargo run --release --bin bench -- 5 5,6           # tau = 5
 cargo run --release --bin bench -- 1 4,6           # tau = 4: about 16 s a proof
 RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
