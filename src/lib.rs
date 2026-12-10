@@ -75,8 +75,8 @@ impl Params {
     pub const SMALL: Params = Params { tau: 11, w_grind: Self::W_GRIND, t_open: 106, dmax: 6, carry_cap: 3, crt: true };
     /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Below 8 vectors the prover
-    /// needs seconds and gigabytes of memory.
-    pub const TAUS: [usize; 6] = [22, 16, 11, 10, 8, 6];
+    /// needs about a second and gigabytes of memory.
+    pub const TAUS: [usize; 7] = [22, 16, 11, 10, 8, 7, 6];
 
     /// The degree-6 setting with `tau` vectors and the default grinding (any `tau` in `6..=120`),
     /// with CRT whenever `tau` allows it.
@@ -87,6 +87,7 @@ impl Params {
             16 => 110,
             11 => 106,
             10 => 107,
+            7 => 110,
             8 => 109,
             6 => 111,
             _ => 128 - Self::W_GRIND,

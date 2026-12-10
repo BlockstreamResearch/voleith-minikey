@@ -66,13 +66,16 @@ Apple M4 Pro, 30-character minikey:
 
 | Vectors | Leaves per vector | Degree | Committed bits | Prove | Verify | Proof | Peak RSS |
 |---|---|---|---|---|---|---|---|
-| 22 (no CRT) | 2^5 to 2^6 | 6 | 11 498 | 4.6 ms | 2.4 ms | 35.4 KB | 6.9 MiB |
-| 16 (`FAST`) | 2^7 to 2^8 | 6 | 11 498 | 6.9 ms | 4.4 ms | 25.5 KB | 11.6 MiB |
-| 11 (`SMALL`) | 2^10 to 2^11 | 6 | 11 498 | 20.4 ms | 17.8 ms | 18.1 KB | 41.3 MiB |
-| 10 | 2^12 | 6 | 11 498 | 34.9 ms | 32.5 ms | 16.7 KB | 71.3 MiB |
-| 8 | 2^15 | 6 | 11 498 | 203 ms | 199 ms | 13.8 KB | 431 MiB |
-| 6 | 2^20 | 6 | 11 498 | 5.1 s | 5.3 s | 11.0 KB | 9.5 GiB |
-| 16, degree 3 | 2^7 to 2^8 | 3 | 22 431 | 8.5 ms | 6.4 ms | 46.8 KB | 16.4 MiB |
+| 22 (no CRT) | 2^5 to 2^6 | 6 | 11 498 | 3.9 ms | 1.7 ms | 35.4 KB | 6.8 MiB |
+| 16 (`FAST`) | 2^7 to 2^8 | 6 | 11 498 | 4.8 ms | 2.4 ms | 25.5 KB | 10.7 MiB |
+| 11 (`SMALL`) | 2^10 to 2^11 | 6 | 11 498 | 7.4 ms | 5.0 ms | 18.1 KB | 41.7 MiB |
+| 10 | 2^12 | 6 | 11 498 | 11.1 ms | 8.5 ms | 16.7 KB | 71.6 MiB |
+| 8 | 2^15 | 6 | 11 498 | 40.8 ms | 40.1 ms | 13.8 KB | 437 MiB |
+| 7 | 2^17 to 2^18 | 6 | 11 498 | 155 ms | 166 ms | 12.4 KB | 1.6 GiB |
+| 6 | 2^20 | 6 | 11 498 | 0.94 s | 0.99 s | 11.0 KB | 9.5 GiB |
+| 16, degree 3 | 2^7 to 2^8 | 3 | 22 431 | 5.0 ms | 2.9 ms | 46.8 KB | 18.7 MiB |
+
+AES runs on the CPU's AES instructions (ARMv8 or AES-NI), which `aes` 0.9 picks at run time. Leaf expansion is most of the work at low `tau`, so this matters most there: with a software AES, `SMALL` takes about 20 ms and `tau = 6` about 5 s.
 
 ```sh
 cargo test --release

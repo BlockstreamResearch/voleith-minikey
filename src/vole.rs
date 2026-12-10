@@ -1,7 +1,6 @@
-#![allow(deprecated)] // generic-array 0.14, as re-exported by aes 0.8
 //! VOLE-in-the-head: one GGM tree as a batch of tau all-but-one vector commitments, and
 //! their conversion into a VOLE correlation q = v + u * Delta over GF(2^128).
-use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use rayon::prelude::*;
 
@@ -17,19 +16,19 @@ pub fn leaf_tweak(i: usize) -> u32 {
 
 /// AES-CTR block `j` under tweak `twk`: the IV with `twk` added to its upper 32-bit word and `j` to its lower one.
 #[inline]
-fn ctr_block(iv: &Iv, twk: u32, j: u32) -> GenericArray<u8, aes::cipher::consts::U16> {
+fn ctr_block(iv: &Iv, twk: u32, j: u32) -> aes::Block {
     let word = |i: usize| u32::from_le_bytes(iv[4 * i..4 * i + 4].try_into().unwrap());
     let mut b = [0u8; 16];
     b[0..4].copy_from_slice(&word(0).wrapping_add(j).to_le_bytes());
     b[4..12].copy_from_slice(&iv[4..12]);
     b[12..16].copy_from_slice(&word(3).wrapping_add(twk).to_le_bytes());
-    GenericArray::from(b)
+    Array(b)
 }
 
 /// Length-doubling PRG for GGM node `node`: two blocks of the tweakable PRG with tweak `node`.
 #[inline]
 fn prg2(seed: &Seed, iv: &Iv, node: usize) -> (Seed, Seed) {
-    let c = Aes128::new(GenericArray::from_slice(seed));
+    let c = Aes128::new(&Array(*seed));
     let mut b = [ctr_block(iv, node as u32, 0), ctr_block(iv, node as u32, 1)];
     c.encrypt_blocks(&mut b);
     (b[0].into(), b[1].into())
@@ -37,10 +36,10 @@ fn prg2(seed: &Seed, iv: &Iv, node: usize) -> (Seed, Seed) {
 
 /// Expands a leaf seed into `out` (AES-CTR under the leaf seed, tweak `twk`).
 pub fn expand_leaf(seed: &Seed, iv: &Iv, twk: u32, out: &mut [u64]) {
-    let c = Aes128::new(GenericArray::from_slice(seed));
+    let c = Aes128::new(&Array(*seed));
     // `out` may hold an odd number of words: the last block fills half a pair.
     let nblk = out.len().div_ceil(2);
-    let mut blocks: Vec<GenericArray<u8, aes::cipher::consts::U16>> =
+    let mut blocks: Vec<aes::Block> =
         (0..nblk).map(|j| ctr_block(iv, twk, j as u32)).collect();
     c.encrypt_blocks(&mut blocks);
     for (w, x) in out.iter_mut().zip(blocks.iter().flat_map(|b| b.chunks(8))) {
@@ -247,6 +246,15 @@ pub fn columns_to_rows(cols: &[Vec<u64>], nrows: usize) -> Vec<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FIPS-197 C.1, whichever AES backend the CPU gets.
+    #[test]
+    fn aes_known_answer() {
+        let c = Aes128::new(&Array(core::array::from_fn(|i| i as u8)));
+        let mut b = Array(core::array::from_fn(|i| (i as u8) * 0x11));
+        c.encrypt_block(&mut b);
+        assert_eq!(b.0, [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]);
+    }
     #[test]
     fn transpose_is_correct() {
         let mut a = [0u64; 64];
