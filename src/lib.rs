@@ -26,6 +26,8 @@ pub mod backends;
 #[doc(hidden)]
 pub mod circuit;
 #[doc(hidden)]
+pub mod crt;
+#[doc(hidden)]
 pub mod gf;
 pub mod minikey;
 #[doc(hidden)]
