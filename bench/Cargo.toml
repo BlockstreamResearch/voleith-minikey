@@ -12,6 +12,8 @@ name = "bench"
 path = "src/main.rs"
 
 [dependencies]
+blake3.workspace = true
 rayon.workspace = true
 voleith.workspace = true
 voleith-minikey.workspace = true
+voleith-pq-recovery.workspace = true

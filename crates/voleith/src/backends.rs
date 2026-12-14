@@ -2,8 +2,9 @@
 use voleith_gadgets::Core;
 use crate::gf::F;
 
-/// Largest supported degree budget. The defaults use 6; 10 gives smaller proofs.
-pub const DMAX: usize = 10;
+/// Largest supported degree budget. The defaults use 6; 10 gives smaller proofs for the hashes, and the
+/// multiplications of the relation on the private key gain up to 24.
+pub const DMAX: usize = 24;
 
 /// Pass 1: degrees and plain values; collects the committed witness bits.
 pub struct WitnessCore {
@@ -28,6 +29,7 @@ impl Core for WitnessCore {
         if a.1 { self.ok = false; }
     }
     fn fail(&mut self) { self.ok = false; }
+    fn val(&self, a: &Self::P) -> bool { a.1 }
 }
 
 /// Prover wire: a polynomial in the formal variable X (= Delta), homogeneous of degree `d`.
@@ -134,6 +136,8 @@ impl<'a, const N: usize> Core for ProverCore<'a, N> {
     }
     // The verifier sees the same constants and rejects.
     fn fail(&mut self) {}
+    // The top coefficient is the wire's value.
+    fn val(&self, a: &Poly<N>) -> bool { a.c[a.d as usize] != F::ZERO }
 }
 
 /// Verifier wire: (degree, value at Delta).
@@ -179,4 +183,5 @@ impl<'a> Core for VerifierCore<'a> {
         self.acc += self.r.next() * a.1 * self.delta_pow[self.dmax - a.0 as usize];
     }
     fn fail(&mut self) { self.failed = true; }
+    fn val(&self, _: &Self::P) -> bool { false }
 }

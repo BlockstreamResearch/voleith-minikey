@@ -82,6 +82,9 @@ pub struct Sums {
 
 /// Levels of partial sums that a [`Stream`] keeps to itself; complete blocks of `2^LOCAL` leaves go to the shared sums.
 const LOCAL: usize = 8;
+/// The same for long rows (more than [`LONG_ROW`] words), where each level costs every thread two rows of memory.
+const LOCAL_LONG: usize = 4;
+const LONG_ROW: usize = 1024;
 
 /// Sums the leaves of one vector, given in runs of consecutive `j`, keeping one partial sum per level up to [`LOCAL`].
 /// What a run leaves pending goes to the shared sums when the run ends.
@@ -103,9 +106,9 @@ impl Stream {
         Stream { k: 0, c: 0, next: 0, pending: 0, stack: vec![vec![]; LOCAL], cols: vec![vec![]; LOCAL] }
     }
 
-    /// Starts on a vector of depth `k`; the stream must be finished.
-    fn start(&mut self, k: usize) {
-        (self.k, self.c, self.next) = (k, k.min(LOCAL), 0);
+    /// Starts on a vector of depth `k`, keeping at most `local` levels; the stream must be finished.
+    fn start(&mut self, k: usize, local: usize) {
+        (self.k, self.c, self.next) = (k, k.min(local), 0);
     }
 
     /// Adds leaf `y`, whose expansion is `cur` (overwritten).
@@ -280,7 +283,7 @@ impl Bavc {
         const BATCH: usize = 2048;
         let sum_batch = |stream: &mut Stream, cur: &mut [u64], leaves: &mut Vec<(u32, u32, Seed)>| {
             for (i, out) in out.iter().enumerate() {
-                stream.start(self.depth(i));
+                stream.start(self.depth(i), if nw > LONG_ROW { LOCAL_LONG } else { LOCAL });
                 for (_, j, seed) in leaves.iter().filter(|x| x.0 as usize == i) {
                     expand_leaf(seed, iv, leaf_tweak(i), cur);
                     stream.push(*j as usize, cur, out);

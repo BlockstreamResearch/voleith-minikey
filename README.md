@@ -6,6 +6,13 @@ The prover shows that it knows a minikey with `sk = SHA256(minikey)`, for a publ
 
 **⚠️ Research prototype. Don't use it for production**
 
+The repository is a workspace. The proof system (`crates/voleith`) is generic over a relation; the circuits are built from gadgets (`crates/gadgets`) into relations (`crates/relations`), and a use case adds its formats and its statement on top:
+
+| Use case | What it proves | Proof at `tau = 7`, degree 6 |
+|---|---|---|
+| [`usecases/minikey`](usecases/minikey) (this README) | knowledge of a minikey with `sk = SHA256(minikey)` | 8.8 KiB |
+| [`usecases/pq-recovery`](usecases/pq-recovery/README.md) | for a hash-protected output: knowledge of the public key behind `RIPEMD160(SHA256(pk))`, behind `SHA256(pk)`, of `SHA256(pk)` itself, or of the private key; for an output whose key is public: knowledge of the chain code that derived it with BIP32 | 8.6 to 15.2 KiB for the hashes of a compressed key, 265 KiB from the private key (degree 24), 33 to 70 KiB for BIP32 |
+
 ## Usage
 
 ```toml
@@ -56,11 +63,17 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 | `crates/voleith/src/transcript.rs` | The Fiat-Shamir transcript |
 | `crates/voleith/src/proof.rs` | The proof and its packed encoding |
 | `crates/voleith/src/gf.rs` | GF(2^128) and GF(2^64) with carry-less multiplication |
-| `crates/gadgets/src/lib.rs` | The abstract constraint backend, the degree budget and the carry-save adders |
-| `crates/gadgets/src/sha256.rs` | One SHA-256 compression with a known output |
+| `crates/gadgets/src/lib.rs` | The abstract constraint backend, the degree budget and the carry-save adders for 32- and 64-bit words |
+| `crates/gadgets/src/sha256.rs` | SHA-256: one compression with a known output, and the hash of a message of any length |
+| `crates/gadgets/src/ripemd160.rs` | RIPEMD-160 of a SHA-256 digest |
+| `crates/gadgets/src/sha512.rs` | SHA-512: the compression function in the circuit and in the clear |
+| `crates/gadgets/src/secp256k1.rs` | `x * G` on secp256k1 for a secret scalar |
 | `crates/relations/src/sha256_preimage.rs` | `SHA256(m) = digest` for a secret one-block message |
+| `crates/relations/src/pubkey.rs` | Hashes of a secret public key, and of the public key of a secret private key |
+| `crates/relations/src/bip32.rs` | One step of a BIP32 derivation: HMAC-SHA512 under a secret chain code |
 | `usecases/minikey/src/lib.rs` | The minikey statement, `prove` and `verify` |
 | `usecases/minikey/src/minikey.rs` | The minikey format and `sk = SHA256(minikey)` outside the circuit |
+| `usecases/pq-recovery/` | The statements for hash-protected and BIP32-derived outputs; see its [README](usecases/pq-recovery/README.md) |
 | `bench/src/main.rs` | The benchmark |
 
 ## Parameters
@@ -124,6 +137,7 @@ cargo run --release --bin bench -- 11 6,10         # tau = 6 at degree 10
 cargo run --release --bin bench -- 5 5,6           # tau = 5
 cargo run --release --bin bench -- 1 4,6           # tau = 4: about 9 s a proof
 RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
+cargo run --release --bin bench -- hash160 11      # a relation of the pq-recovery use case; its README lists them
 ```
 
 ## Caveats

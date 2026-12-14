@@ -5,7 +5,7 @@
 //! check of degree-<=dmax constraints -> grind Delta -> open all leaves but Delta.
 //!
 //! A relation is a circuit built from `voleith-gadgets`; see `voleith-relations` for the
-//! ones that exist and `voleith-minikey` for a usecase on top of them.
+//! ones that exist, and `voleith-minikey` and `voleith-pq-recovery` for use cases on top of them.
 //!
 //! Research prototype: not audited, not constant time.
 
@@ -102,7 +102,7 @@ impl Params {
     }
 
     /// Whether the parameters are supported: `w_grind <= 24`, `4 <= tau <= 128 - w_grind`,
-    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 10`, and `crt` only
+    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 24`, and `crt` only
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {
@@ -420,10 +420,15 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
 
     // 4. Constraint check.
     // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
-    let acc = if p.dmax <= 6 {
-        constraint_sums::<7, R>(p, rel, &w, &rows[lay.w0..lay.w0 + lay.l], r)
-    } else {
-        constraint_sums::<{ DMAX + 1 }, R>(p, rel, &w, &rows[lay.w0..lay.w0 + lay.l], r)
+    let acc = {
+        // Wires are polynomials of fixed size: the smallest that holds the degree budget.
+        let v = &rows[lay.w0..lay.w0 + lay.l];
+        match p.dmax {
+            ..=6 => constraint_sums::<7, R>(p, rel, &w, v, r),
+            7..=10 => constraint_sums::<11, R>(p, rel, &w, v, r),
+            11..=16 => constraint_sums::<17, R>(p, rel, &w, v, r),
+            _ => constraint_sums::<{ DMAX + 1 }, R>(p, rel, &w, v, r),
+        }
     };
     drop(rows);
     let a_tilde: Vec<F> = (0..p.dmax)

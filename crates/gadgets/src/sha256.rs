@@ -1,6 +1,6 @@
-//! SHA-256 compression.
+//! SHA-256: one compression with a public result, and the hash of a message of any length.
 
-use crate::{Bit, Core, Ctx, Word};
+use crate::{Bit, Core, Ctx, Out, Word};
 
 pub const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -28,22 +28,27 @@ pub fn block_words<P: Clone>(block: &[Bit<P>]) -> Vec<Word<P>> {
 /// `out = iv + rounds(iv, block)`. The final working state `out - iv` is known, so the last
 /// four rounds end in constant checks rather than commitments.
 pub fn assert_compress<C: Core>(ctx: &mut Ctx<C>, iv: &[u32; 8], block: Vec<Word<C::P>>, out: &[u32; 8]) {
+    let st: [Word<C::P>; 8] = iv.map(|v| ctx.word_const(v));
+    rounds(ctx, &st, block, Some(std::array::from_fn(|j| out[j].wrapping_sub(iv[j]))));
+}
+
+/// The 64 rounds of one SHA-256 compression from the state `st` on the 16 words of `block` (see [`block_words`]). With `fin`, the state after the rounds is known and the last four rounds end in constraints
+/// against it instead of committed words.
+pub fn rounds<C: Core>(ctx: &mut Ctx<C>, st: &[Word<C::P>; 8], block: Vec<Word<C::P>>, fin: Option<[u32; 8]>) -> [Word<C::P>; 8] {
     assert_eq!(block.len(), 16);
     // Only the last 16 words are kept: word t is `w[t % 16]`.
     let mut w = block;
-
-    // Final state is known: H = out - iv.
-    let hfin: [u32; 8] = std::array::from_fn(|j| out[j].wrapping_sub(iv[j]));
-    // a_64..a_61 = H0..H3, e_64..e_61 = H4..H7.
-    let known_a = |t: usize| -> Option<u32> { if t >= 61 { Some(hfin[64 - t]) } else { None } };
-    let known_e = |t: usize| -> Option<u32> { if t >= 61 { Some(hfin[4 + 64 - t]) } else { None } };
-
-    let mut st: [Word<C::P>; 8] = iv.map(|v| ctx.word_const(v));
+    // a_64..a_61 = fin[0..4], e_64..e_61 = fin[4..8].
+    let known = |t: usize, at: usize| match fin {
+        Some(h) if t >= 61 => Out::Const(h[at + 64 - t] as u64),
+        _ => Out::Commit,
+    };
+    let mut st = st.clone();
     for t in 0..64 {
         if t >= 16 {
             let s1 = ctx.sigma(&w[(t - 2) % 16], [17, 19, 10], true);
             let s0 = ctx.sigma(&w[(t - 15) % 16], [7, 18, 3], true);
-            w[t % 16] = ctx.sum(&[&s1, &w[(t - 7) % 16], &s0, &w[t % 16]], false, None);
+            w[t % 16] = ctx.sum(&[&s1, &w[(t - 7) % 16], &s0, &w[t % 16]], false, Out::Commit);
         }
         let [a, b, c, d, e, f, g, h] = &st;
         let big_s1 = ctx.sigma(e, [6, 11, 25], false);
@@ -62,14 +67,50 @@ pub fn assert_compress<C: Core>(ctx: &mut Ctx<C>, iv: &[u32; 8], block: Vec<Word
         });
         let kw = ctx.word_const(K[t]);
         // e' = d + T1 and a' = T1 + T2 = e' - d + T2, with -d = !d + 1.
-        let tt = t + 1;
-        let new_e = ctx.sum(&[d, h, &big_s1, &ch, &kw, &w[t % 16]], false, known_e(tt));
-        let nd: Word<C::P> = std::array::from_fn(|i| ctx.xor(&d[i], &Bit::C(true)));
-        let new_a = ctx.sum(&[&new_e, &nd, &big_s0, &maj], true, known_a(tt));
+        let new_e = ctx.sum(&[d, h, &big_s1, &ch, &kw, &w[t % 16]], false, known(t + 1, 4));
+        let nd: Word<C::P> = std::array::from_fn(|i| ctx.not(&d[i]));
+        let new_a = ctx.sum(&[&new_e, &nd, &big_s0, &maj], true, known(t + 1, 0));
         st.rotate_right(1);
         st[0] = new_a;
         st[4] = new_e;
     }
+    st
+}
+
+/// SHA-256 of a message given as bits (whole bytes, bit 7 first), over as many blocks as the padding needs.
+///
+/// With `known`, the digest is public: the words of the last feed-forward are checked against it, and if the
+/// message fits in one block the last rounds are too. Otherwise the digest words are committed.
+pub fn hash<C: Core>(ctx: &mut Ctx<C>, mut bits: Vec<Bit<C::P>>, known: Option<&[u8; 32]>) -> [Word<C::P>; 8] {
+    let len = bits.len() as u64;
+    bits.push(Bit::C(true));
+    while bits.len() % 512 != 448 {
+        bits.push(Bit::C(false));
+    }
+    bits.extend((0..64).rev().map(|i| Bit::C((len >> i) & 1 == 1)));
+    let known: Option<[u32; 8]> = known.map(|d| std::array::from_fn(|j| u32::from_be_bytes(d[4 * j..4 * j + 4].try_into().unwrap())));
+    let n = bits.len() / 512;
+    let mut h: [Word<C::P>; 8] = IV.map(|v| ctx.word_const(v));
+    for (b, block) in bits.chunks(512).enumerate() {
+        match known {
+            // One block: the state after the rounds is the digest minus the IV.
+            Some(d) if n == 1 => {
+                rounds(ctx, &h, block_words(block), Some(std::array::from_fn(|j| d[j].wrapping_sub(IV[j]))));
+                return d.map(|v| ctx.word_const(v));
+            }
+            _ => {
+                let st = rounds(ctx, &h, block_words(block), None);
+                h = std::array::from_fn(|j| {
+                    let out = match known {
+                        Some(d) if b == n - 1 => Out::Const(d[j] as u64),
+                        _ => Out::Commit,
+                    };
+                    ctx.sum(&[&h[j], &st[j]], false, out)
+                });
+            }
+        }
+    }
+    h
 }
 
 #[cfg(test)]
@@ -82,7 +123,7 @@ mod tests {
     #[test]
     fn committed_bits() {
         let count = |dmax: usize| {
-            let mut ctx = Ctx::new(Plain { dmax, commits: 0, ok: true }, dmax);
+            let mut ctx = Plain::new(dmax);
             let mk = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
             let sk: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(mk).into();
             // The padded block, the message bytes as committed inputs.

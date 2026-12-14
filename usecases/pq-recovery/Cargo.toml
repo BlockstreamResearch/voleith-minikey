@@ -1,0 +1,19 @@
+[package]
+name = "voleith-pq-recovery"
+description = "Experimental VOLE-in-the-head proofs for hash-protected and BIP32-derived Bitcoin outputs once elliptic-curve signatures are broken"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2.workspace = true
+ripemd.workspace = true
+voleith.workspace = true
+voleith-gadgets.workspace = true
+voleith-relations.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true
+blake3.workspace = true
