@@ -47,16 +47,21 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 
 | File | What it holds |
 |---|---|
-| `src/lib.rs` | `Params`, the row layout, `prove` and `verify` |
-| `src/circuit.rs` | SHA-256 of the minikey over an abstract constraint backend, with the degree budget and the carry-save adders |
-| `src/backends.rs` | The three backends: witness, prover (polynomials in `Delta`), verifier (values at `Delta`) |
-| `src/vole.rs` | The GGM tree and vector commitment, leaf expansion with AES, the streamed VOLE conversion |
-| `src/crt.rs` | FAEST v3's CRT tables: the moduli, the lift of `Delta` and the 312 gates of the masks |
-| `src/vole_check.rs` | The VOLE consistency hashes of FAEST v2 and v3 |
-| `src/transcript.rs` | The Fiat-Shamir transcript |
-| `src/proof.rs` | The proof and its packed encoding |
-| `src/gf.rs` | GF(2^128) and GF(2^64) with carry-less multiplication |
-| `src/minikey.rs` | The minikey format and `sk = SHA256(minikey)` outside the circuit |
+| `crates/voleith/src/lib.rs` | `Params`, the row layout, `prove` and `verify`, generic over a relation |
+| `crates/voleith/src/relation.rs` | The `Relation` trait: public inputs, witness and circuit |
+| `crates/voleith/src/backends.rs` | The three backends: witness, prover (polynomials in `Delta`), verifier (values at `Delta`) |
+| `crates/voleith/src/vole.rs` | The GGM tree and vector commitment, leaf expansion with AES, the streamed VOLE conversion |
+| `crates/voleith/src/crt.rs` | FAEST v3's CRT tables: the moduli, the lift of `Delta` and the 312 gates of the masks |
+| `crates/voleith/src/vole_check.rs` | The VOLE consistency hashes of FAEST v2 and v3 |
+| `crates/voleith/src/transcript.rs` | The Fiat-Shamir transcript |
+| `crates/voleith/src/proof.rs` | The proof and its packed encoding |
+| `crates/voleith/src/gf.rs` | GF(2^128) and GF(2^64) with carry-less multiplication |
+| `crates/gadgets/src/lib.rs` | The abstract constraint backend, the degree budget and the carry-save adders |
+| `crates/gadgets/src/sha256.rs` | One SHA-256 compression with a known output |
+| `crates/relations/src/sha256_preimage.rs` | `SHA256(m) = digest` for a secret one-block message |
+| `usecases/minikey/src/lib.rs` | The minikey statement, `prove` and `verify` |
+| `usecases/minikey/src/minikey.rs` | The minikey format and `sk = SHA256(minikey)` outside the circuit |
+| `bench/src/main.rs` | The benchmark |
 
 ## Parameters
 
@@ -82,29 +87,29 @@ Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments
 
 ## Benchmarks
 
-Apple M4 Pro, 30-character minikey:
+Apple M4 Pro, 30-character minikey, medians of 11 runs:
 
 | Vectors | Leaves per vector | Degree | Committed bits | Prove | Verify | Proof | Peak RSS |
 |---|---|---|---|---|---|---|---|
-| 22 (no CRT) | 2^5 to 2^6 | 6 | 7 328 | 3.0 ms | 1.6 ms | 24.4 KiB | 4.8 MiB |
-| 16 (`FAST`) | 2^7 to 2^8 | 6 | 7 328 | 3.6 ms | 2.1 ms | 17.3 KiB | 5.4 MiB |
-| 11 (`SMALL`) | 2^10 to 2^11 | 6 | 7 328 | 4.7 ms | 2.8 ms | 12.5 KiB | 6.1 MiB |
-| 10 | 2^11 to 2^12 | 6 | 7 328 | 5.4 ms | 3.4 ms | 11.6 KiB | 6.2 MiB |
-| 8 | 2^14 | 6 | 7 328 | 11.5 ms | 8.2 ms | 9.7 KiB | 6.5 MiB |
-| 7 | 2^16 | 6 | 7 328 | 28 ms | 25 ms | 8.8 KiB | 6.9 MiB |
-| **6** | **2^18** | **6** | **7 328** | **0.11 s** | **87 ms** | **7.8 KiB** | **7.2 MiB** |
-| 5 | 2^20 to 2^21 | 6 | 7 328 | 0.7 s | 0.54 s | 6.8 KiB | 7.2 MiB |
-| 4 | 2^26 | 6 | 7 328 | 16 s | 16 s | 5.8 KiB | 7.2 MiB |
-| 16, degree 2 | 2^7 to 2^8 | 2 | 22 418 | 5.9 ms | 4.1 ms | 46.6 KiB | 6.2 MiB |
+| 22 (no CRT) | 2^5 to 2^6 | 6 | 7 328 | 3.7 ms | 2.1 ms | 24.4 KiB | 4.4 MiB |
+| 16 (`FAST`) | 2^7 to 2^8 | 6 | 7 328 | 3.4 ms | 2.0 ms | 17.3 KiB | 5.1 MiB |
+| 11 (`SMALL`) | 2^10 to 2^11 | 6 | 7 328 | 3.7 ms | 2.1 ms | 12.5 KiB | 5.8 MiB |
+| 10 | 2^11 to 2^12 | 6 | 7 328 | 4.5 ms | 2.6 ms | 11.6 KiB | 6.1 MiB |
+| 8 | 2^14 | 6 | 7 328 | 8.2 ms | 5.9 ms | 9.7 KiB | 6.3 MiB |
+| 7 | 2^16 | 6 | 7 328 | 19 ms | 17 ms | 8.8 KiB | 6.7 MiB |
+| **6** | **2^18** | **6** | **7 328** | **69 ms** | **54 ms** | **7.8 KiB** | **6.8 MiB** |
+| 5 | 2^20 to 2^21 | 6 | 7 328 | 0.53 s | 0.31 s | 6.8 KiB | 7.1 MiB |
+| 4 | 2^26 | 6 | 7 328 | 9.5 s | 9.4 s | 5.8 KiB | 7.3 MiB |
+| 16, degree 2 | 2^7 to 2^8 | 2 | 22 418 | 5.5 ms | 3.6 ms | 46.6 KiB | 5.8 MiB |
 
-With `dmax = 10` (`Params { dmax: 10, ..p }`) the circuit commits 5 561 bits and every proof is 13 to 19% smaller, at about the same time: up to 1 ms slower at `tau >= 16`, slightly faster at `tau <= 6`.
+With `dmax = 10` (`Params { dmax: 10, ..p }`) the circuit commits 5 561 bits and every proof is 13 to 19% smaller, at about the same time: up to 0.8 ms slower at `tau >= 7`, faster below.
 
 | Vectors | 22 | 16 | 11 | 10 | 8 | 7 | 6 | 5 | 4 |
 |---|---|---|---|---|---|---|---|---|---|
 | Proof, degree 10 | 20.9 KiB | 14.1 KiB | 10.4 KiB | 9.7 KiB | 8.2 KiB | 7.5 KiB | 6.7 KiB | 5.9 KiB | 5.2 KiB |
-| Prove, degree 10 | 4.1 ms | 4.5 ms | 5.1 ms | 5.6 ms | 11.7 ms | 27 ms | 0.10 s | 0.77 s | 13.5 s |
+| Prove, degree 10 | 3.7 ms | 4.0 ms | 4.5 ms | 4.9 ms | 8.6 ms | 20 ms | 63 ms | 0.42 s | 8.6 s |
 
-Prove times at `tau <= 6` vary from run to run, because the number of grinding hashes does: `tau = 5` grinds about 2^25 of them, which takes 0.6 to 0.8 s in all. 24 bits is the most `Params` allows, so below `tau = 5` the vectors grow fast: `tau = 4` expands 2^28 leaves.
+Prove times at `tau <= 6` vary from run to run, because the number of grinding hashes does: `tau = 5` grinds about 2^25 of them, and takes about half a second in all. 24 bits is the most `Params` allows, so below `tau = 5` the vectors grow fast: `tau = 4` expands 2^28 leaves.
 
 Memory does not grow with the vectors. The tree is walked depth-first, in up to 1024 subtrees in parallel; each thread keeps a path of seeds, a batch of 2048 leaf seeds and eight partial sums of the vector it is expanding, and the leaf commitments are hashed as they come. About 4 MiB of every figure is the idle process with its thread pool; with one thread (`RAYON_NUM_THREADS=1`) every setting stays near 5 MiB.
 
@@ -117,7 +122,7 @@ cargo run --release --bin bench -- minikey 11      # the same
 cargo run --release --bin bench -- 11 16,6         # tau,dmax[,w_grind[,t_open]]
 cargo run --release --bin bench -- 11 6,10         # tau = 6 at degree 10
 cargo run --release --bin bench -- 5 5,6           # tau = 5
-cargo run --release --bin bench -- 1 4,6           # tau = 4: about 16 s a proof
+cargo run --release --bin bench -- 1 4,6           # tau = 4: about 9 s a proof
 RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
 ```
 

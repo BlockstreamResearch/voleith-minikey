@@ -4,7 +4,7 @@
 //! Relations: `minikey` (the default: a 30-character Casascius minikey).
 //! With no configuration: tau in {22, 16, 11, 10, 8, 7, 6} at degree 6, plus the degree-2
 //! circuit at tau 16 for reference. Missing `w_grind` and `t_open` come from [`Params::with_tau`].
-//! tau = 5 takes under a second a proof and tau = 4 about 16 s: ask for them with `bench 3 5,6` and `bench 1 4,6`.
+//! tau = 5 takes about half a second a proof and tau = 4 about 9 s: ask for them with `bench 3 5,6` and `bench 1 4,6`.
 
 use std::time::{Duration, Instant};
 
