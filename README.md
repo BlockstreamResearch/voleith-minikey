@@ -94,6 +94,7 @@ AES runs on the CPU's AES instructions (ARMv8 or AES-NI), which `aes` 0.9 picks 
 ```sh
 cargo test --release
 cargo run --release --bin bench -- 11              # all settings above with tau >= 8
+cargo run --release --bin bench -- minikey 11      # the same
 cargo run --release --bin bench -- 11 16,6,3       # tau,dmax,carry_cap[,w_grind[,t_open]]
 cargo run --release --bin bench -- 11 7,10,5       # tau = 7 at degree 10
 cargo run --release --bin bench -- 3 6,6,3         # tau = 6

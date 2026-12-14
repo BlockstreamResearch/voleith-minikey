@@ -1,0 +1,14 @@
+[package]
+name = "voleith-minikey"
+description = "Experimental VOLE-in-the-head proof of knowledge of a Casascius minikey preimage: sk = SHA256(minikey)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2.workspace = true
+voleith.workspace = true
+voleith-gadgets.workspace = true
+voleith-relations.workspace = true

@@ -1,7 +1,9 @@
 //! Completeness, binding and soundness checks of the VOLE-in-the-head prover.
 
-use voleith_minikey::circuit::{minikey_relation, Core, Ctx};
+use voleith::Relation;
+use voleith_gadgets::{Core, Ctx};
 use voleith_minikey::minikey::{derive_sk, test_minikey};
+use voleith_relations::Sha256Preimage;
 use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
@@ -119,7 +121,7 @@ impl Core for Check<'_> {
 
 fn violations(p: &Params, w: &[bool], sk: &[u8; 32]) -> usize {
     let mut ctx = Ctx { core: Check { w, next: 0, violated: 0 }, dmax: p.dmax, carry_cap: p.carry_cap };
-    minikey_relation(&mut ctx, &[], 30, sk);
+    Sha256Preimage { len: 30, digest: *sk }.synthesize(&mut ctx, None);
     assert_eq!(ctx.core.next, w.len());
     ctx.core.violated
 }

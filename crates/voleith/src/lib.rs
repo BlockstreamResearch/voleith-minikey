@@ -1,50 +1,36 @@
-//! VOLE-in-the-head zero-knowledge proof of knowledge of a Casascius
-//! minikey with `SHA256(minikey) = sk`
+//! VOLE-in-the-head zero-knowledge proof of knowledge of a witness to a [`Relation`].
 //!
 //! Pipeline: one GGM tree -> tau all-but-one vector commitments -> VOLE q = v + u*Delta over
 //! GF(2^128) -> VOLE consistency check (universal hash) -> QuickSilver-style batched
 //! check of degree-<=dmax constraints -> grind Delta -> open all leaves but Delta.
 //!
-//! ```
-//! use voleith_minikey::{prove, verify, Params, Proof};
-//!
-//! let minikey = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-//! let msg = [0x42; 32];
-//! let p = Params::FAST;
-//! let (statement, proof) = prove(&p, minikey, &msg).unwrap();
-//! assert!(verify(&p, &statement, &proof));
-//!
-//! let bytes = proof.to_bytes();
-//! let back = Proof::from_bytes(&p, &statement, &bytes).unwrap();
-//! assert!(verify(&p, &statement, &back));
-//! ```
+//! A relation is a circuit built from `voleith-gadgets`; see `voleith-relations` for the
+//! ones that exist and `voleith-minikey` for a usecase on top of them.
 //!
 //! Research prototype: not audited, not constant time.
 
 #[doc(hidden)]
 pub mod backends;
 #[doc(hidden)]
-pub mod circuit;
-#[doc(hidden)]
 pub mod crt;
 #[doc(hidden)]
 pub mod gf;
-pub mod minikey;
 mod proof;
+mod relation;
 mod transcript;
 #[doc(hidden)]
 pub mod vole;
 mod vole_check;
 
-pub use minikey::Error;
 pub use proof::Proof;
+pub use relation::Relation;
 
 use backends::*;
-use circuit::{minikey_relation, Ctx};
 use gf::F;
 use rand::{Rng, RngExt};
 use rayon::prelude::*;
 use transcript::Transcript;
+use voleith_gadgets::Ctx;
 use vole::*;
 use vole_check::*;
 
@@ -139,18 +125,6 @@ impl Params {
     }
 }
 
-/// The public statement: the prover knows a minikey of length `minikey_len` with
-/// `SHA256(minikey) = sk`, and the proof is bound to `msg`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Statement {
-    /// The private key `SHA256(minikey)`, big-endian.
-    pub sk: [u8; 32],
-    /// The message the proof is bound to, typically the digest of a transaction.
-    pub msg: [u8; 32],
-    /// 22 (series 1) or 30. It is public.
-    pub minikey_len: usize,
-}
-
 /// Where everything sits in the VOLE rows.
 #[doc(hidden)]
 pub struct Layout {
@@ -177,15 +151,15 @@ pub struct Layout {
 /// Evaluates the circuit in the clear: the committed bits, the number of constraints and
 /// whether every constraint holds.
 #[doc(hidden)]
-pub fn witness(p: &Params, minikey: &[u8], len: usize, sk: &[u8; 32]) -> (Vec<bool>, usize, bool) {
+pub fn witness<R: Relation>(p: &Params, rel: &R, witness: Option<&R::Witness>) -> (Vec<bool>, usize, bool) {
     let mut ctx = Ctx { core: WitnessCore { w: vec![], n_constraints: 0, ok: true }, dmax: p.dmax, carry_cap: p.carry_cap };
-    minikey_relation(&mut ctx, minikey, len, sk);
+    rel.synthesize(&mut ctx, witness);
     (ctx.core.w, ctx.core.n_constraints, ctx.core.ok)
 }
 
 #[doc(hidden)]
-pub fn layout(p: &Params, len: usize, sk: &[u8; 32]) -> Layout {
-    let (w, n_constraints, _) = witness(p, &[], len, sk);
+pub fn layout<R: Relation>(p: &Params, rel: &R) -> Layout {
+    let (w, n_constraints, _) = witness(p, rel, None);
     layout_from(p, w.len(), n_constraints)
 }
 
@@ -316,41 +290,38 @@ fn quicksilver_coeffs(tr: &mut Transcript, n: usize) -> Vec<F> {
 }
 
 /// Runs the prover's side of the constraint check: the `dmax` QuickSilver coefficients.
-fn constraint_sums<const N: usize>(p: &Params, w: &[bool], v: &[F], r: &[F], minikey: &[u8], len: usize, sk: &[u8; 32]) -> Vec<F> {
+/// The prover backend reads the committed bits from `w`, so the relation needs no witness here.
+fn constraint_sums<const N: usize, R: Relation>(p: &Params, rel: &R, w: &[bool], v: &[F], r: &[F]) -> Vec<F> {
     let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, k: 0, acc: [F::ZERO; N] };
     let mut ctx = Ctx { core, dmax: p.dmax, carry_cap: p.carry_cap };
-    minikey_relation(&mut ctx, minikey, len, sk);
+    rel.synthesize(&mut ctx, None);
     ctx.core.acc[..p.dmax].to_vec()
 }
 
-/// Proves in zero knowledge that the prover knows `minikey` with `SHA256(minikey) = sk`,
-/// bound to `msg`. Returns the public statement and the proof.
+/// Proves in zero knowledge that the prover knows `witness` satisfying `rel`, bound to `msg`.
 ///
-/// Fails for a minikey of the wrong length or one whose hash is not a valid secp256k1
-/// private key. Panics if `p` is not [valid](Params::is_valid).
-pub fn prove(p: &Params, minikey: &[u8], msg: &[u8; 32]) -> Result<(Statement, Proof), Error> {
+/// Panics if `p` or `rel` is not valid, or if `witness` does not satisfy `rel`.
+pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
     assert!(p.is_valid(), "unsupported parameters {p:?}");
-    let sk = minikey::derive_sk(minikey)?;
-    let (w, nc, ok) = witness(p, minikey, minikey.len(), &sk);
-    assert!(ok, "the circuit disagrees with the reference SHA-256");
-    let st = Statement { sk, msg: *msg, minikey_len: minikey.len() };
-    Ok((st, prove_with(p, minikey, &sk, msg, w, nc)))
+    assert!(rel.is_valid(), "unsupported relation instance");
+    let (w, nc, ok) = self::witness(p, rel, Some(witness));
+    assert!(ok, "the witness does not satisfy the relation");
+    prove_with(p, rel, msg, w, nc)
 }
 
 /// Runs the prover on an arbitrary assignment of the committed bits, satisfying or not.
 /// For soundness tests only: the verifier must reject anything it produces from a bad
 /// assignment.
 #[doc(hidden)]
-pub fn prove_with_witness(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>) -> Proof {
-    let nc = witness(p, minikey, minikey.len(), sk).1;
-    prove_with(p, minikey, sk, msg, w, nc)
+pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
+    let nc = witness(p, rel, None).1;
+    prove_with(p, rel, msg, w, nc)
 }
 
 /// Per vector: its random string u and its VOLE columns.
 type VectorVole = (Vec<u64>, Vec<Vec<u64>>);
 
-fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
-    let len = minikey.len();
+fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
     let lay = layout_from(p, w.len(), nc);
     let bavc = p.bavc();
     let mut rng = rand::rng();
@@ -358,7 +329,7 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     rng.fill_bytes(&mut iv_pre);
     let mut root = [0u8; 16];
     rng.fill_bytes(&mut root);
-    let mut tr = Transcript::new(p, len, sk, msg, &iv_pre);
+    let mut tr = Transcript::new(p, rel, msg, &iv_pre);
     let iv = tr.iv();
 
     // 1. One GGM tree, leaf commitments, small VOLEs.
@@ -477,9 +448,9 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     let v: Vec<F> = rows[..lay.l].iter().map(|&x| F(x)).collect();
     // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
     let acc = if p.dmax <= 6 {
-        constraint_sums::<7>(p, &w, &v, &r, minikey, len, sk)
+        constraint_sums::<7, R>(p, rel, &w, &v, &r)
     } else {
-        constraint_sums::<{ DMAX + 1 }>(p, &w, &v, &r, minikey, len, sk)
+        constraint_sums::<{ DMAX + 1 }, R>(p, rel, &w, &v, &r)
     };
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
@@ -515,13 +486,12 @@ fn prove_with(p: &Params, minikey: &[u8], sk: &[u8; 32], msg: &[u8; 32], w: Vec<
     Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) }
 }
 
-/// Verifies a proof of the statement under the parameters `p`.
-pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
-    if !p.is_valid() || !minikey::is_valid_len(st.minikey_len) {
+/// Verifies a proof for the relation `rel`, bound to `msg`, under the parameters `p`.
+pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> bool {
+    if !p.is_valid() || !rel.is_valid() {
         return false;
     }
-    let (sk, msg, len) = (&st.sk, &st.msg, st.minikey_len);
-    let lay = layout(p, len, sk);
+    let lay = layout(p, rel);
     let bavc = p.bavc();
     if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
@@ -542,7 +512,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
     if n_open > p.t_open || pf.nodes[n_open..].iter().any(|s| *s != [0u8; 16]) {
         return false;
     }
-    let mut tr = Transcript::new(p, len, sk, msg, &pf.iv_pre);
+    let mut tr = Transcript::new(p, rel, msg, &pf.iv_pre);
     let iv = tr.iv();
     let Some(tree) = bavc.reconstruct(&pf.nodes[..n_open], &ds, &iv) else {
         return false;
@@ -648,7 +618,7 @@ pub fn verify(p: &Params, st: &Statement, pf: &Proof) -> bool {
         dmax: p.dmax,
         carry_cap: p.carry_cap,
     };
-    minikey_relation(&mut ctx, &[], len, sk);
+    rel.synthesize(&mut ctx, None);
     let mut a0 = ctx.core.acc;
     for (&dp, &qm) in delta_pow.iter().zip(&qstar[..nm]) {
         a0 += dp * qm;

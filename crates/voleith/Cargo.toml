@@ -1,0 +1,15 @@
+[package]
+name = "voleith"
+description = "Experimental VOLE-in-the-head proof system over GF(2^128), generic over the relation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes.workspace = true
+blake3.workspace = true
+rayon.workspace = true
+rand.workspace = true
+voleith-gadgets.workspace = true

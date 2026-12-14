@@ -2,7 +2,7 @@
 use crate::gf::F;
 use crate::vole::{Com, Seed};
 use crate::vole_check::VOLE_CHECK_BITS;
-use crate::{layout, minikey, Params, Statement};
+use crate::{layout, Params, Relation};
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
 /// [`Proof::from_bytes`] to move it around.
@@ -86,13 +86,13 @@ impl Proof {
         out
     }
 
-    /// Decodes a proof for the given parameters and statement. `None` if the encoding is
+    /// Decodes a proof for the given parameters and relation. `None` if the encoding is
     /// malformed or has the wrong length. Decoding does not verify the proof.
-    pub fn from_bytes(p: &Params, st: &Statement, bytes: &[u8]) -> Option<Proof> {
-        if !p.is_valid() || !minikey::is_valid_len(st.minikey_len) {
+    pub fn from_bytes<R: Relation>(p: &Params, rel: &R, bytes: &[u8]) -> Option<Proof> {
+        if !p.is_valid() || !rel.is_valid() {
             return None;
         }
-        let lay = layout(p, st.minikey_len, &st.sk);
+        let lay = layout(p, rel);
         let mut r = Reader(bytes);
         let iv_pre = r.take(16)?.try_into().ok()?;
         let corrections = (1..p.tau).map(|_| r.bits(lay.nc, lay.nw)).collect::<Option<Vec<_>>>()?;

@@ -1,5 +1,5 @@
 //! The three backends of the circuit: witness extraction, prover and verifier.
-use crate::circuit::Core;
+use voleith_gadgets::Core;
 use crate::gf::F;
 
 /// Largest supported degree budget. The defaults use 6; 10 gives smaller proofs.

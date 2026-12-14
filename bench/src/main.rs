@@ -1,14 +1,16 @@
-//! Benchmark of the VOLE-in-the-head minikey prover.
+//! Benchmark of the VOLE-in-the-head prover.
 //!
-//! Usage: `bench [runs] [tau,dmax,carry_cap[,w_grind[,t_open]] ...]`
+//! Usage: `bench [relation] [runs] [tau,dmax,carry_cap[,w_grind[,t_open]] ...]`
+//! Relations: `minikey` (the default: a 30-character Casascius minikey).
 //! With no configuration: tau in {22, 16, 11, 10, 8} at degree 6, plus the degree-3
 //! circuit at tau 16 for reference. Missing `w_grind` and `t_open` come from [`Params::with_tau`].
 //! Smaller tau take longer: `bench 3 6,6,3` takes a quarter of a second per proof, `bench 1 4,6,3` half a minute and 8.5 GiB.
 
 use std::time::{Duration, Instant};
 
-use voleith_minikey::minikey::test_minikey;
-use voleith_minikey::{layout, prove, verify, Params};
+use voleith::{layout, prove, verify, Params, Relation};
+use voleith_minikey::minikey::{derive_sk, test_minikey};
+use voleith_minikey::Statement;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -20,7 +22,12 @@ fn median(mut v: Vec<Duration>) -> Duration {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // The relation is optional and comes first, so `bench [runs] [configs]` still works.
+    let relation = match args.get(1) {
+        Some(a) if a.parse::<usize>().is_err() => args.remove(1),
+        _ => "minikey".to_string(),
+    };
     let runs: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(11);
     let mut cfgs: Vec<Params> = args
         .iter()
@@ -47,27 +54,42 @@ fn main() {
         cfgs = Params::TAUS.iter().filter(|&&t| t >= 8).filter_map(|&t| Params::with_tau(t)).collect();
         cfgs.push(Params { tau: 16, dmax: 3, carry_cap: 2, ..Params::FAST });
     }
-    let minikey = test_minikey(30, 1);
     let msg = [0x42u8; 32];
+    match relation.as_str() {
+        "minikey" => {
+            let minikey = test_minikey(30, 1);
+            let sk = derive_sk(&minikey).unwrap();
+            let st = Statement { sk, msg, minikey_len: minikey.len() };
+            run(&cfgs, runs, &st, &minikey[..], &msg);
+            println!();
+            println!("statement: private key {} bound to digest {}", hex(&sk), hex(&msg));
+        }
+        _ => {
+            eprintln!("unknown relation {relation}; known: minikey");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Proves and verifies `rel` under every configuration and prints one table row each.
+fn run<R: Relation>(cfgs: &[Params], runs: usize, rel: &R, witness: &R::Witness, msg: &[u8; 32]) {
     println!("threads: {}", rayon::current_num_threads());
     println!("times are medians of {runs} runs after one warm-up; FAEST-128-style parameters, about 125-bit soundness");
     println!();
     println!("| vectors | leaves per vector | degree | committed bits | constraints | prove | verify | proof size |");
     println!("|---|---|---|---|---|---|---|---|");
-    let mut sk = [0u8; 32];
     for p in cfgs {
         let (mut pt, mut vt, mut size) = (vec![], vec![], 0);
         for _ in 0..=runs {
             let t = Instant::now();
-            let (st, pf) = prove(&p, &minikey, &msg).unwrap();
+            let pf = prove(p, rel, witness, msg);
             pt.push(t.elapsed());
-            sk = st.sk;
             size = pf.to_bytes().len();
             let t = Instant::now();
-            assert!(verify(&p, &st, &pf));
+            assert!(verify(p, rel, msg, &pf));
             vt.push(t.elapsed());
         }
-        let lay = layout(&p, minikey.len(), &sk);
+        let lay = layout(p, rel);
         let k = p.max_tree_depth();
         println!(
             "| {} | 2^{k} | {} | {} | {} | {:.1?} | {:.1?} | {:.1} KiB |",
@@ -75,6 +97,4 @@ fn main() {
             median(pt[1..].to_vec()), median(vt[1..].to_vec()), size as f64 / 1024.0
         );
     }
-    println!();
-    println!("statement: private key {} bound to digest {}", hex(&sk), hex(&msg));
 }
