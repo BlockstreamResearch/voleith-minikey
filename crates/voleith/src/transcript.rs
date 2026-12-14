@@ -1,16 +1,16 @@
 //! The Fiat-Shamir transcript: BLAKE3 over the statement, the parameters and every prover message.
 use crate::vole::Iv;
-use crate::Params;
+use crate::{Params, Relation};
 
 pub(crate) struct Transcript(blake3::Hasher);
 impl Transcript {
-    pub(crate) fn new(p: &Params, len: usize, sk: &[u8; 32], msg: &[u8; 32], iv_pre: &[u8; 16]) -> Self {
+    pub(crate) fn new<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], iv_pre: &[u8; 16]) -> Self {
         let mut h = blake3::Hasher::new();
-        h.update(b"minikey-voleith v2");
-        for x in [p.tau, p.w_grind, p.t_open, p.dmax, p.crt as usize, len] {
+        h.update(R::DOMAIN);
+        for x in [p.tau, p.w_grind, p.t_open, p.dmax, p.crt as usize] {
             h.update(&(x as u64).to_le_bytes());
         }
-        h.update(sk);
+        h.update(&rel.public_inputs());
         h.update(msg);
         h.update(iv_pre);
         Transcript(h)
