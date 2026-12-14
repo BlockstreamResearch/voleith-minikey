@@ -6,9 +6,12 @@
 //! `dmax`, or when the circuit asks for it. All three backends (witness, prover,
 //! verifier) run this same code, so they agree on the commit order.
 //!
-//! Additions mod 2^32 are carry-save trees whose output is committed, see [`Ctx::sum`].
+//! Additions mod 2^32 and mod 2^64 are carry-save trees whose output is committed, see [`Ctx::sum`].
+//!
+//! The gadgets: [`sha256`] and [`sha512`] are the hash functions.
 
 pub mod sha256;
+pub mod sha512;
 
 pub trait Core {
     type P: Clone;
@@ -17,7 +20,7 @@ pub trait Core {
     /// a XOR 1
     fn not(&mut self, a: &Self::P) -> Self::P;
     fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P;
-    /// Fresh committed bit holding the witness value `val` (used for the minikey).
+    /// Fresh committed bit holding the witness value `val`, under no constraint yet.
     fn input(&mut self, val: bool) -> Self::P;
     /// Fresh committed bit equal to `a`, plus the constraint `new - a = 0`.
     fn commit(&mut self, a: &Self::P) -> Self::P;
@@ -33,6 +36,23 @@ pub enum Bit<P> {
 }
 
 pub type Word<P> = [Bit<P>; 32];
+
+/// What a sum is made to equal.
+pub enum Out<'a, P, const N: usize = 32> {
+    /// Fresh committed bits.
+    Commit,
+    /// A public constant (its low `N` bits).
+    Const(u64),
+    /// A word that is already there; its bits may have any degree within the budget.
+    Word(&'a [Bit<P>; N]),
+}
+impl<P, const N: usize> Clone for Out<'_, P, N> {
+    fn clone(&self) -> Self { *self }
+}
+impl<P, const N: usize> Copy for Out<'_, P, N> {}
+
+/// A word of 64 bits, least significant first, for SHA-512.
+pub type Word64<P> = [Bit<P>; 64];
 
 /// A carry-save tree for one column of a multi-operand sum, the same in every column.
 ///
@@ -118,14 +138,24 @@ impl<C: Core> Ctx<C> {
     pub fn word_const(&self, v: u32) -> Word<C::P> {
         std::array::from_fn(|i| Bit::C((v >> i) & 1 == 1))
     }
-    pub fn lower_word(&mut self, w: &Word<C::P>) -> Word<C::P> {
+    /// The low `N` bits of `v` as constants.
+    pub fn wide_const<const N: usize>(&self, v: u64) -> [Bit<C::P>; N] {
+        std::array::from_fn(|i| Bit::C(i < 64 && (v >> i) & 1 == 1))
+    }
+    pub fn lower_word<const N: usize>(&mut self, w: &[Bit<C::P>; N]) -> [Bit<C::P>; N] {
         std::array::from_fn(|i| self.lower(&w[i]))
     }
+    pub fn not(&mut self, a: &Bit<C::P>) -> Bit<C::P> {
+        self.xor(a, &Bit::C(true))
+    }
+    pub fn word_deg<const N: usize>(&self, w: &[Bit<C::P>; N]) -> u8 {
+        w.iter().map(|b| self.deg(b)).max().unwrap() as u8
+    }
     /// `rotr(x, r[0]) ^ rotr(x, r[1]) ^ rotr(x, r[2])`; with `shift`, the last one is `x >> r[2]`.
-    pub fn sigma(&mut self, x: &Word<C::P>, r: [usize; 3], shift: bool) -> Word<C::P> {
+    pub fn sigma<const N: usize>(&mut self, x: &[Bit<C::P>; N], r: [usize; 3], shift: bool) -> [Bit<C::P>; N] {
         std::array::from_fn(|i| {
-            let t = self.xor(&x[(i + r[0]) % 32], &x[(i + r[1]) % 32]);
-            if shift && i + r[2] >= 32 { t } else { self.xor(&t, &x[(i + r[2]) % 32]) }
+            let t = self.xor(&x[(i + r[0]) % N], &x[(i + r[1]) % N]);
+            if shift && i + r[2] >= N { t } else { self.xor(&t, &x[(i + r[2]) % N]) }
         })
     }
 
@@ -147,7 +177,7 @@ impl<C: Core> Ctx<C> {
     /// The carry-save plan for words of bit degrees `degs` and output bits of degree `dz`, or `None` if some carry
     /// would exceed the degree budget. Full adders take the bits of lowest degree first; the degrees of one column
     /// are iterated until plan and carries settle, so every column can use the same plan.
-    fn plan(&mut self, degs: &[u8], dz: u8) -> Option<Plan> {
+    pub(crate) fn plan(&mut self, degs: &[u8], dz: u8) -> Option<Plan> {
         if let Some((_, _, p)) = self.plans.iter().find(|(d, z, _)| d == degs && *z == dz) {
             return p.clone();
         }
@@ -185,12 +215,12 @@ impl<C: Core> Ctx<C> {
         found
     }
 
-    /// Sum of `ops` (plus one if `cin`) mod 2^32 as one carry-save tree.
+    /// Sum of `ops` (plus one if `cin`) mod 2^N as one carry-save tree.
     ///
-    /// Output bit `z` is the XOR of its column: a constant of `known`, or else a committed bit. As `z = x ^ y ^ w`
+    /// Output bit `z` is the XOR of its column: a bit of `out`, or else a committed bit. As `z = x ^ y ^ w`
     /// is then a constraint, the last carry of a column is taken as `(x ^ y)(z ^ x) ^ y`, which leaves out
     /// the bit `w` of highest degree.
-    fn sum_direct(&mut self, ops: &[&Word<C::P>], cin: bool, known: Option<u32>, plan: &Plan) -> Word<C::P> {
+    fn sum_direct<const N: usize>(&mut self, ops: &[&[Bit<C::P>; N]], cin: bool, out_word: Out<C::P, N>, plan: &Plan) -> [Bit<C::P>; N] {
         let n = ops.len();
         // Bits of the column beyond the operands: the carries from below, then the sum bits.
         let mut own: Vec<Bit<C::P>> = Vec::with_capacity(2 * n);
@@ -199,13 +229,13 @@ impl<C: Core> Ctx<C> {
             own[n - 2] = Bit::C(true);
         }
         let mut carries: Vec<Bit<C::P>> = Vec::with_capacity(n);
-        let mut out: Vec<Bit<C::P>> = Vec::with_capacity(32);
-        for i in 0..32 {
+        let mut out: Vec<Bit<C::P>> = Vec::with_capacity(N);
+        for i in 0..N {
             for f in &plan.fas {
                 let [x, y, w] = f.map(|j| if (j as usize) < n { &ops[j as usize][i] } else { &own[j as usize - n] });
                 let xy = self.xor(x, y);
                 let s = self.xor(&xy, w);
-                if i < 31 {
+                if i < N - 1 {
                     let c = self.carry([x, y, w]);
                     carries.push(c);
                 }
@@ -215,15 +245,8 @@ impl<C: Core> Ctx<C> {
             let [x, y, w] = self.by_degree(fin);
             let xy = self.xor(x, y);
             let s = self.xor(&xy, w);
-            let z = match known {
-                Some(v) => {
-                    let k = (v >> i) & 1 == 1;
-                    self.assert_eq_const(&s, k);
-                    Bit::C(k)
-                }
-                None => self.lower(&s),
-            };
-            if i < 31 {
+            let z = self.settle(&s, out_word, i);
+            if i < N - 1 {
                 let c = if self.deg(&z).max(self.deg(x)) < self.deg(w) {
                     let zx = self.xor(&z, x);
                     let m = self.and(&xy, &zx);
@@ -240,20 +263,46 @@ impl<C: Core> Ctx<C> {
         out.try_into().ok().unwrap()
     }
 
-    /// Sum of `ops` (plus one if `cin`) mod 2^32, as committed bits or, with `known`, checked against a constant.
+    /// Bit `i` of a sum whose column XORs to `s`: committed, or checked against `out` and replaced by it.
+    fn settle<const N: usize>(&mut self, s: &Bit<C::P>, out: Out<C::P, N>, i: usize) -> Bit<C::P> {
+        match out {
+            Out::Commit => self.lower(s),
+            Out::Const(v) => {
+                let k = (v >> i) & 1 == 1;
+                self.assert_eq_const(s, k);
+                Bit::C(k)
+            }
+            Out::Word(t) => {
+                let diff = self.xor(s, &t[i]);
+                self.assert_eq_const(&diff, false);
+                t[i].clone()
+            }
+        }
+    }
+
+    /// Sum of `ops` (plus one if `cin`) mod 2^N, for words of 32 or 64 bits: as committed bits, or checked against
+    /// `out`, which it returns.
     ///
     /// Constant words are folded. The words go into one carry-save tree if it stays within the degree budget.
     /// Otherwise those of lowest degree that fit are summed and committed, and the rest is added to that.
-    pub fn sum(&mut self, ops: &[&Word<C::P>], mut cin: bool, known: Option<u32>) -> Word<C::P> {
-        let wdeg = |c: &Self, w: &Word<C::P>| w.iter().map(|b| c.deg(b)).max().unwrap() as u8;
-        let mut k = 0u32;
+    pub fn sum<const N: usize>(&mut self, ops: &[&[Bit<C::P>; N]], mut cin: bool, out: Out<C::P, N>) -> [Bit<C::P>; N] {
+        assert!(N == 32 || N == 64);
+        let mask = u64::MAX >> (64 - N);
+        let wdeg = |c: &Self, w: &[Bit<C::P>; N]| c.word_deg(w);
+        let dz = match out {
+            Out::Commit => 1,
+            Out::Const(_) => 0,
+            Out::Word(t) => self.word_deg(t),
+        };
+        assert!(dz as usize <= self.dmax);
+        let mut k = 0u64;
         // Words made here: partial sums and lowered words. `vars` points into `ops` or, from `ops.len()` on, into `made`.
-        let mut made: Vec<Word<C::P>> = Vec::new();
+        let mut made: Vec<[Bit<C::P>; N]> = Vec::new();
         let mut vars: Vec<(u8, usize)> = Vec::new();
         for (j, op) in ops.iter().enumerate() {
             let d = wdeg(self, op);
             if d == 0 {
-                k = k.wrapping_add(op.iter().enumerate().fold(0, |a, (i, b)| a | (matches!(b, Bit::C(true)) as u32) << i));
+                k = k.wrapping_add(op.iter().enumerate().fold(0, |a, (i, b)| a | (matches!(b, Bit::C(true)) as u64) << i)) & mask;
             } else {
                 vars.push((d, j));
             }
@@ -261,12 +310,12 @@ impl<C: Core> Ctx<C> {
         loop {
             // The carry-in needs a carry slot, which two words give.
             if cin && vars.len() + (k != 0) as usize <= 1 {
-                (k, cin) = (k.wrapping_add(1), false);
+                (k, cin) = (k.wrapping_add(1) & mask, false);
             }
             vars.sort_by_key(|v| v.0);
-            let kw = self.word_const(k);
+            let kw: [Bit<C::P>; N] = self.wide_const(k);
             let has_k = k != 0 || vars.is_empty();
-            let mut words: Vec<&Word<C::P>> = Vec::with_capacity(vars.len() + 1);
+            let mut words: Vec<&[Bit<C::P>; N]> = Vec::with_capacity(vars.len() + 1);
             let mut degs: Vec<u8> = Vec::with_capacity(vars.len() + 1);
             if has_k {
                 words.push(&kw);
@@ -278,22 +327,16 @@ impl<C: Core> Ctx<C> {
             }
             if words.len() == 1 {
                 let w = words[0];
-                return std::array::from_fn(|i| match known {
-                    Some(v) => {
-                        self.assert_eq_const(&w[i], (v >> i) & 1 == 1);
-                        Bit::C((v >> i) & 1 == 1)
-                    }
-                    None => self.lower(&w[i]),
-                });
+                return std::array::from_fn(|i| self.settle(&w[i], out, i));
             }
-            if let Some(plan) = self.plan(&degs, known.is_none() as u8) {
-                return self.sum_direct(&words, cin, known, &plan);
+            if let Some(plan) = self.plan(&degs, dz) {
+                return self.sum_direct(&words, cin, out, &plan);
             }
             // The longest prefix that fits as a committed partial sum.
             let fit = (2..words.len()).rev().find_map(|n| self.plan(&degs[..n], 1).map(|p| (n, p)));
             let (drop, word) = match fit {
                 Some((n, plan)) => {
-                    let m = self.sum_direct(&words[..n], cin, None, &plan);
+                    let m = self.sum_direct(&words[..n], cin, Out::Commit, &plan);
                     (k, cin) = (0, false);
                     (n - has_k as usize, m)
                 }
@@ -318,8 +361,14 @@ pub(crate) mod tests {
     /// Plain values with degrees; checks that no wire or constraint exceeds the budget.
     pub(crate) struct Plain {
         pub(crate) dmax: usize,
+        pub(crate) inputs: usize,
         pub(crate) commits: usize,
         pub(crate) ok: bool,
+    }
+    impl Plain {
+        pub(crate) fn new(dmax: usize) -> Ctx<Plain> {
+            Ctx::new(Plain { dmax, inputs: 0, commits: 0, ok: true }, dmax)
+        }
     }
     impl Core for Plain {
         type P = (usize, bool);
@@ -330,7 +379,10 @@ pub(crate) mod tests {
             assert!(a.0 + b.0 <= self.dmax, "product of degree {} at budget {}", a.0 + b.0, self.dmax);
             (a.0 + b.0, a.1 & b.1)
         }
-        fn input(&mut self, val: bool) -> Self::P { (1, val) }
+        fn input(&mut self, val: bool) -> Self::P {
+            self.inputs += 1;
+            (1, val)
+        }
         fn commit(&mut self, a: &Self::P) -> Self::P {
             assert!(a.0 <= self.dmax);
             self.commits += 1;
@@ -358,7 +410,7 @@ pub(crate) mod tests {
         };
         for dmax in 2..=10 {
             for trial in 0..300 {
-                let mut ctx = Ctx::new(Plain { dmax, commits: 0, ok: true }, dmax);
+                let mut ctx = Plain::new(dmax);
                 let n = 1 + rnd() as usize % 7;
                 let (mut words, mut total) = (Vec::new(), 0u32);
                 for _ in 0..n {
@@ -378,17 +430,17 @@ pub(crate) mod tests {
                 let refs: Vec<&Word<_>> = words.iter().collect();
                 match trial % 3 {
                     0 => {
-                        let z = ctx.sum(&refs, cin, None);
+                        let z = ctx.sum(&refs, cin, Out::Commit);
                         assert_eq!(value(&z), total, "dmax {dmax}, {n} words");
                         assert!(z.iter().all(|b| ctx.deg(b) <= 1));
                         assert!(ctx.core.ok);
                     }
                     1 => {
-                        ctx.sum(&refs, cin, Some(total));
+                        ctx.sum(&refs, cin, Out::Const(total as u64));
                         assert!(ctx.core.ok);
                     }
                     _ => {
-                        ctx.sum(&refs, cin, Some(total ^ 1 << (rnd() % 32)));
+                        ctx.sum(&refs, cin, Out::Const((total ^ 1 << (rnd() % 32)) as u64));
                         assert!(!ctx.core.ok, "dmax {dmax}: a wrong sum passed");
                     }
                 }
@@ -402,7 +454,7 @@ pub(crate) mod tests {
         // Operand degrees, and the least budget at which they fit in one tree with a committed output.
         for (degs, need) in [(&[1u8, 1][..], 2), (&[1, 1, 1], 3), (&[1, 1, 1, 1], 5), (&[1, 1, 1, 2], 6), (&[0, 1, 1, 1, 1], 6), (&[1, 1, 1, 1, 2], 8), (&[0, 1, 1, 1, 1, 2], 10)] {
             for dmax in 2..=10 {
-                let mut ctx = Ctx::new(Plain { dmax, commits: 0, ok: true }, dmax);
+                let mut ctx = Plain::new(dmax);
                 assert_eq!(ctx.plan(degs, 1).is_some(), dmax >= need, "{degs:?} at budget {dmax}");
             }
         }

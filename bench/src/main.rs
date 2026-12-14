@@ -1,7 +1,8 @@
 //! Benchmark of the VOLE-in-the-head prover.
 //!
 //! Usage: `bench [relation] [runs] [tau,dmax[,w_grind[,t_open]] ...]`
-//! Relations: `minikey` (the default: a 30-character Casascius minikey).
+//! Relations: `minikey` (the default: a 30-character Casascius minikey), and `master-digest` (the outer
+//! SHA-512 compression of the HMAC that makes a BIP32 master key, with the inner digest as the secret).
 //! With no configuration: tau in {22, 16, 11, 10, 8, 7, 6} at degree 6, plus the degree-2
 //! circuit at tau 16 for reference. Missing `w_grind` and `t_open` come from [`Params::with_tau`].
 //! tau = 5 takes about half a second a proof and tau = 4 about 9 s: ask for them with `bench 3 5,6` and `bench 1 4,6`.
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use voleith::{layout, prove, verify, Params, Relation};
 use voleith_minikey::minikey::{derive_sk, test_minikey};
 use voleith_minikey::Statement;
+use voleith_relations::bip32::{master_digest, master_from_digest, Bip32MasterDigest};
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -64,8 +66,17 @@ fn main() {
             println!();
             println!("statement: private key {} bound to digest {}", hex(&sk), hex(&msg));
         }
+        "master-digest" => {
+            // The seed of BIP32 test vector 1.
+            let seed: Vec<u8> = (0u8..16).collect();
+            let wit = master_digest(&seed);
+            let rel = Bip32MasterDigest { master: master_from_digest(&wit).0 };
+            run(&cfgs, runs, &rel, &wit[..], &msg);
+            println!();
+            println!("statement: master private key {} bound to digest {}", hex(&rel.master), hex(&msg));
+        }
         _ => {
-            eprintln!("unknown relation {relation}; known: minikey");
+            eprintln!("unknown relation {relation}; known: minikey, master-digest");
             std::process::exit(2);
         }
     }
