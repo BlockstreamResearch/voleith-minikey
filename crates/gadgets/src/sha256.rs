@@ -16,6 +16,7 @@ pub const IV: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
+
 /// The message block as 16 words: word `t`, bit `i` (LSB = 0) is block bit `32t + (31 - i)`,
 /// the block being in big-endian byte order, bit 7 first.
 pub fn block_words<P: Clone>(block: &[Bit<P>]) -> Vec<Word<P>> {
@@ -28,6 +29,7 @@ pub fn block_words<P: Clone>(block: &[Bit<P>]) -> Vec<Word<P>> {
 /// four rounds end in constant checks rather than commitments.
 pub fn assert_compress<C: Core>(ctx: &mut Ctx<C>, iv: &[u32; 8], block: Vec<Word<C::P>>, out: &[u32; 8]) {
     assert_eq!(block.len(), 16);
+    // Only the last 16 words are kept: word t is `w[t % 16]`.
     let mut w = block;
 
     // Final state is known: H = out - iv.
@@ -36,27 +38,16 @@ pub fn assert_compress<C: Core>(ctx: &mut Ctx<C>, iv: &[u32; 8], block: Vec<Word
     let known_a = |t: usize| -> Option<u32> { if t >= 61 { Some(hfin[64 - t]) } else { None } };
     let known_e = |t: usize| -> Option<u32> { if t >= 61 { Some(hfin[4 + 64 - t]) } else { None } };
 
-    let mut st: Vec<Word<C::P>> = iv.iter().map(|&v| ctx.word_const(v)).collect();
+    let mut st: [Word<C::P>; 8] = iv.map(|v| ctx.word_const(v));
     for t in 0..64 {
         if t >= 16 {
-            let s1 = {
-                let x = &w[t - 2];
-                ctx.xor3w(&Ctx::<C>::rotr(x, 17), &Ctx::<C>::rotr(x, 19), &Ctx::<C>::shr(x, 10))
-            };
-            let s0 = {
-                let x = &w[t - 15];
-                ctx.xor3w(&Ctx::<C>::rotr(x, 7), &Ctx::<C>::rotr(x, 18), &Ctx::<C>::shr(x, 3))
-            };
-            let w7 = w[t - 7].clone();
-            let w16 = w[t - 16].clone();
-            let p = ctx.add(&s1, &w7, false);
-            let q = ctx.add(&s0, &w16, false);
-            let nw = ctx.add(&p, &q, true);
-            w.push(nw);
+            let s1 = ctx.sigma(&w[(t - 2) % 16], [17, 19, 10], true);
+            let s0 = ctx.sigma(&w[(t - 15) % 16], [7, 18, 3], true);
+            w[t % 16] = ctx.sum(&[&s1, &w[(t - 7) % 16], &s0, &w[t % 16]], false, None);
         }
-        let [a, b, c, d, e, f, g, h] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| st[i].clone());
-        let big_s1 = ctx.xor3w(&Ctx::<C>::rotr(&e, 6), &Ctx::<C>::rotr(&e, 11), &Ctx::<C>::rotr(&e, 25));
-        let big_s0 = ctx.xor3w(&Ctx::<C>::rotr(&a, 2), &Ctx::<C>::rotr(&a, 13), &Ctx::<C>::rotr(&a, 22));
+        let [a, b, c, d, e, f, g, h] = &st;
+        let big_s1 = ctx.sigma(e, [6, 11, 25], false);
+        let big_s0 = ctx.sigma(a, [2, 13, 22], false);
         // ch = g ^ e(f ^ g), maj = b ^ (a ^ b)(b ^ c)
         let ch: Word<C::P> = std::array::from_fn(|i| {
             let fg = ctx.xor(&f[i], &g[i]);
@@ -70,35 +61,48 @@ pub fn assert_compress<C: Core>(ctx: &mut Ctx<C>, iv: &[u32; 8], block: Vec<Word
             ctx.xor(&b[i], &m)
         });
         let kw = ctx.word_const(K[t]);
-        let wt = w[t].clone();
-        let t1 = {
-            let x = ctx.add(&kw, &wt, false);
-            let x = ctx.add(&x, &h, false);
-            let x = ctx.add(&x, &big_s1, false);
-            ctx.add(&x, &ch, false)
-        };
-        let t2 = ctx.add(&big_s0, &maj, false);
+        // e' = d + T1 and a' = T1 + T2 = e' - d + T2, with -d = !d + 1.
         let tt = t + 1;
-        let new_e = match known_e(tt) {
-            Some(v) => {
-                let s = ctx.add(&d, &t1, false);
-                for (i, b) in s.iter().enumerate() {
-                    ctx.assert_eq_const(b, (v >> i) & 1 == 1);
-                }
-                ctx.word_const(v)
-            }
-            None => ctx.add(&d, &t1, true),
+        let new_e = ctx.sum(&[d, h, &big_s1, &ch, &kw, &w[t % 16]], false, known_e(tt));
+        let nd: Word<C::P> = std::array::from_fn(|i| ctx.xor(&d[i], &Bit::C(true)));
+        let new_a = ctx.sum(&[&new_e, &nd, &big_s0, &maj], true, known_a(tt));
+        st.rotate_right(1);
+        st[0] = new_a;
+        st[4] = new_e;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Plain;
+
+    /// One SHA-256 block costs the message, plus per round: the schedule word, the two new state words and,
+    /// below degree 10, one partial sum.
+    #[test]
+    fn committed_bits() {
+        let count = |dmax: usize| {
+            let mut ctx = Ctx::new(Plain { dmax, commits: 0, ok: true }, dmax);
+            let mk = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
+            let sk: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(mk).into();
+            // The padded block, the message bytes as committed inputs.
+            let mut bytes = [0u8; 64];
+            bytes[..30].copy_from_slice(mk);
+            bytes[30] = 0x80;
+            bytes[56..].copy_from_slice(&(30u64 * 8).to_be_bytes());
+            let block: Vec<Bit<_>> = (0..512)
+                .map(|j| {
+                    let v = (bytes[j / 8] >> (7 - j % 8)) & 1 == 1;
+                    if j < 240 { Bit::V(ctx.core.input(v)) } else { Bit::C(v) }
+                })
+                .collect();
+            let out: [u32; 8] = std::array::from_fn(|j| u32::from_be_bytes(sk[4 * j..4 * j + 4].try_into().unwrap()));
+            assert_compress(&mut ctx, &IV, block_words(&block), &out);
+            assert!(ctx.core.ok);
+            ctx.core.commits
         };
-        let new_a = match known_a(tt) {
-            Some(v) => {
-                let s = ctx.add(&t1, &t2, false);
-                for (i, b) in s.iter().enumerate() {
-                    ctx.assert_eq_const(b, (v >> i) & 1 == 1);
-                }
-                ctx.word_const(v)
-            }
-            None => ctx.add(&t1, &t2, true),
-        };
-        st = vec![new_a, a, b, c, new_e, e, f, g];
+        assert!(count(6) <= 7100, "{}", count(6));
+        assert!(count(10) <= 5350, "{}", count(10));
+        assert!(count(2) <= 22300, "{}", count(2));
     }
 }

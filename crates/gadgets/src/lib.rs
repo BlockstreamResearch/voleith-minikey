@@ -1,10 +1,12 @@
-//! Circuit building blocks.
+//! Circuit building blocks, written once over an abstract "constraint backend".
 //!
 //! Every wire is either a public constant or a polynomial of some degree in the committed
 //! bits. XOR is free, AND multiplies degrees. A wire is *committed* (becomes a fresh
 //! witness bit plus one constraint) only when a product would exceed the degree budget
 //! `dmax`, or when the circuit asks for it. All three backends (witness, prover,
 //! verifier) run this same code, so they agree on the commit order.
+//!
+//! Additions mod 2^32 are carry-save trees whose output is committed, see [`Ctx::sum`].
 
 pub mod sha256;
 
@@ -20,6 +22,8 @@ pub trait Core {
     /// Fresh committed bit equal to `a`, plus the constraint `new - a = 0`.
     fn commit(&mut self, a: &Self::P) -> Self::P;
     fn assert_zero(&mut self, a: &Self::P);
+    /// A constraint between constants that does not hold: the statement is false whatever the witness.
+    fn fail(&mut self);
 }
 
 #[derive(Clone)]
@@ -30,14 +34,28 @@ pub enum Bit<P> {
 
 pub type Word<P> = [Bit<P>; 32];
 
+/// A carry-save tree for one column of a multi-operand sum, the same in every column.
+///
+/// Bits are numbered: the `n` operand bits, the `n - 1` carries from the column below, then the sum bit of each
+/// full adder. Full adder `j` sends its carry to carry slot `j` of the next column; the last three bits (`fin`)
+/// give the output bit and the last carry.
+#[derive(Clone, PartialEq, Eq)]
+struct Plan {
+    fas: Vec<[u8; 3]>,
+    fin: [u8; 3],
+}
+
 pub struct Ctx<C: Core> {
     pub core: C,
     pub dmax: usize,
-    /// Cap on the degree of an uncommitted carry (tuning knob, at most `dmax`).
-    pub carry_cap: usize,
+    /// Plans found so far, by operand degrees and output degree.
+    plans: Vec<(Vec<u8>, u8, Option<Plan>)>,
 }
 
 impl<C: Core> Ctx<C> {
+    pub fn new(core: C, dmax: usize) -> Self {
+        Ctx { core, dmax, plans: Vec::new() }
+    }
     pub fn deg(&self, a: &Bit<C::P>) -> usize {
         match a {
             Bit::C(_) => 0,
@@ -85,7 +103,11 @@ impl<C: Core> Ctx<C> {
     }
     pub fn assert_eq_const(&mut self, a: &Bit<C::P>, k: bool) {
         match a {
-            Bit::C(x) => assert_eq!(*x, k, "constant mismatch"),
+            Bit::C(x) => {
+                if *x != k {
+                    self.core.fail()
+                }
+            }
             Bit::V(p) => {
                 let z = if k { self.core.not(p) } else { p.clone() };
                 self.core.assert_zero(&z)
@@ -99,49 +121,290 @@ impl<C: Core> Ctx<C> {
     pub fn lower_word(&mut self, w: &Word<C::P>) -> Word<C::P> {
         std::array::from_fn(|i| self.lower(&w[i]))
     }
-    pub fn rotr(w: &Word<C::P>, n: usize) -> Word<C::P> {
-        std::array::from_fn(|i| w[(i + n) % 32].clone())
-    }
-    pub fn shr(w: &Word<C::P>, n: usize) -> Word<C::P> {
-        std::array::from_fn(|i| if i + n < 32 { w[i + n].clone() } else { Bit::C(false) })
-    }
-    pub fn xor3w(&mut self, a: &Word<C::P>, b: &Word<C::P>, c: &Word<C::P>) -> Word<C::P> {
+    /// `rotr(x, r[0]) ^ rotr(x, r[1]) ^ rotr(x, r[2])`; with `shift`, the last one is `x >> r[2]`.
+    pub fn sigma(&mut self, x: &Word<C::P>, r: [usize; 3], shift: bool) -> Word<C::P> {
         std::array::from_fn(|i| {
-            let t = self.xor(&a[i], &b[i]);
-            self.xor(&t, &c[i])
+            let t = self.xor(&x[(i + r[0]) % 32], &x[(i + r[1]) % 32]);
+            if shift && i + r[2] >= 32 { t } else { self.xor(&t, &x[(i + r[2]) % 32]) }
         })
     }
 
-    /// x + y mod 2^32. The carry is kept as an uncommitted polynomial while the next
-    /// product stays within budget and its degree is at most `carry_cap`; otherwise it is
-    /// committed. With `commit_sum`, the output bits are committed (degree 1) and the
-    /// carry is re-expressed as z ^ x ^ y, which is often of lower degree.
-    pub fn add(&mut self, x: &Word<C::P>, y: &Word<C::P>, commit_sum: bool) -> Word<C::P> {
-        let mut z: Vec<Bit<C::P>> = Vec::with_capacity(32);
-        let mut c = Bit::C(false);
-        for i in 0..32 {
-            let xy = self.xor(&x[i], &y[i]);
-            let budget_c = self.dmax.saturating_sub(self.deg(&xy)).max(1);
-            if !commit_sum && i < 31 && self.deg(&c) > budget_c.min(self.carry_cap) {
-                c = self.commit(&c);
+    /// The three bits sorted by degree.
+    fn by_degree<'a>(&self, b: [&'a Bit<C::P>; 3]) -> [&'a Bit<C::P>; 3] {
+        let mut b = b;
+        b.sort_by_key(|x| self.deg(x));
+        b
+    }
+
+    /// Carry of a full adder: `maj(x, y, w) = (x ^ w)(y ^ w) ^ w` with `w` the bit of lowest degree.
+    fn carry(&mut self, bits: [&Bit<C::P>; 3]) -> Bit<C::P> {
+        let [w, x, y] = self.by_degree(bits);
+        let (xw, yw) = (self.xor(x, w), self.xor(y, w));
+        let m = self.and(&xw, &yw);
+        self.xor(&m, w)
+    }
+
+    /// The carry-save plan for words of bit degrees `degs` and output bits of degree `dz`, or `None` if some carry
+    /// would exceed the degree budget. Full adders take the bits of lowest degree first; the degrees of one column
+    /// are iterated until plan and carries settle, so every column can use the same plan.
+    fn plan(&mut self, degs: &[u8], dz: u8) -> Option<Plan> {
+        if let Some((_, _, p)) = self.plans.iter().find(|(d, z, _)| d == degs && *z == dz) {
+            return p.clone();
+        }
+        let n = degs.len();
+        let mut carries = vec![0u8; n - 1];
+        let mut prev: Option<Plan> = None;
+        let mut found = None;
+        for _ in 0..16 {
+            let mut d: Vec<u8> = degs.iter().chain(&carries).copied().collect();
+            let mut avail: Vec<u8> = (0..d.len() as u8).collect();
+            let (mut fas, mut next) = (Vec::new(), Vec::new());
+            while avail.len() > 3 {
+                avail.sort_by_key(|&i| (d[i as usize], i));
+                let t = [avail[0], avail[1], avail[2]];
+                next.push(d[t[1] as usize] + d[t[2] as usize]);
+                avail.drain(..3);
+                avail.push(d.len() as u8);
+                d.push(d[t[2] as usize]);
+                fas.push(t);
             }
-            let s = self.xor(&xy, &c);
-            let zi = if commit_sum { self.lower(&s) } else { s };
+            avail.sort_by_key(|&i| (d[i as usize], i));
+            let t = [d[avail[0] as usize], d[avail[1] as usize], d[avail[2] as usize]];
+            next.push((t[1] + t[2]).min(t[1] + t[0].max(dz)));
+            if next.iter().any(|&x| x as usize > self.dmax) {
+                break;
+            }
+            let p = Plan { fas, fin: [avail[0], avail[1], avail[2]] };
+            if next == carries && prev.as_ref() == Some(&p) {
+                found = Some(p);
+                break;
+            }
+            (carries, prev) = (next, Some(p));
+        }
+        self.plans.push((degs.to_vec(), dz, found.clone()));
+        found
+    }
+
+    /// Sum of `ops` (plus one if `cin`) mod 2^32 as one carry-save tree.
+    ///
+    /// Output bit `z` is the XOR of its column: a constant of `known`, or else a committed bit. As `z = x ^ y ^ w`
+    /// is then a constraint, the last carry of a column is taken as `(x ^ y)(z ^ x) ^ y`, which leaves out
+    /// the bit `w` of highest degree.
+    fn sum_direct(&mut self, ops: &[&Word<C::P>], cin: bool, known: Option<u32>, plan: &Plan) -> Word<C::P> {
+        let n = ops.len();
+        // Bits of the column beyond the operands: the carries from below, then the sum bits.
+        let mut own: Vec<Bit<C::P>> = Vec::with_capacity(2 * n);
+        own.resize(n - 1, Bit::C(false));
+        if cin {
+            own[n - 2] = Bit::C(true);
+        }
+        let mut carries: Vec<Bit<C::P>> = Vec::with_capacity(n);
+        let mut out: Vec<Bit<C::P>> = Vec::with_capacity(32);
+        for i in 0..32 {
+            for f in &plan.fas {
+                let [x, y, w] = f.map(|j| if (j as usize) < n { &ops[j as usize][i] } else { &own[j as usize - n] });
+                let xy = self.xor(x, y);
+                let s = self.xor(&xy, w);
+                if i < 31 {
+                    let c = self.carry([x, y, w]);
+                    carries.push(c);
+                }
+                own.push(s);
+            }
+            let fin = plan.fin.map(|j| if (j as usize) < n { &ops[j as usize][i] } else { &own[j as usize - n] });
+            let [x, y, w] = self.by_degree(fin);
+            let xy = self.xor(x, y);
+            let s = self.xor(&xy, w);
+            let z = match known {
+                Some(v) => {
+                    let k = (v >> i) & 1 == 1;
+                    self.assert_eq_const(&s, k);
+                    Bit::C(k)
+                }
+                None => self.lower(&s),
+            };
             if i < 31 {
-                if commit_sum {
-                    // c = z ^ x ^ y holds by the constraint just added; use the cheaper form.
-                    let alt = self.xor(&zi, &xy);
-                    if self.deg(&alt) < self.deg(&c) {
-                        c = alt;
+                let c = if self.deg(&z).max(self.deg(x)) < self.deg(w) {
+                    let zx = self.xor(&z, x);
+                    let m = self.and(&xy, &zx);
+                    self.xor(&m, y)
+                } else {
+                    self.carry([x, y, w])
+                };
+                carries.push(c);
+            }
+            out.push(z);
+            own.clear();
+            own.append(&mut carries);
+        }
+        out.try_into().ok().unwrap()
+    }
+
+    /// Sum of `ops` (plus one if `cin`) mod 2^32, as committed bits or, with `known`, checked against a constant.
+    ///
+    /// Constant words are folded. The words go into one carry-save tree if it stays within the degree budget.
+    /// Otherwise those of lowest degree that fit are summed and committed, and the rest is added to that.
+    pub fn sum(&mut self, ops: &[&Word<C::P>], mut cin: bool, known: Option<u32>) -> Word<C::P> {
+        let wdeg = |c: &Self, w: &Word<C::P>| w.iter().map(|b| c.deg(b)).max().unwrap() as u8;
+        let mut k = 0u32;
+        // Words made here: partial sums and lowered words. `vars` points into `ops` or, from `ops.len()` on, into `made`.
+        let mut made: Vec<Word<C::P>> = Vec::new();
+        let mut vars: Vec<(u8, usize)> = Vec::new();
+        for (j, op) in ops.iter().enumerate() {
+            let d = wdeg(self, op);
+            if d == 0 {
+                k = k.wrapping_add(op.iter().enumerate().fold(0, |a, (i, b)| a | (matches!(b, Bit::C(true)) as u32) << i));
+            } else {
+                vars.push((d, j));
+            }
+        }
+        loop {
+            // The carry-in needs a carry slot, which two words give.
+            if cin && vars.len() + (k != 0) as usize <= 1 {
+                (k, cin) = (k.wrapping_add(1), false);
+            }
+            vars.sort_by_key(|v| v.0);
+            let kw = self.word_const(k);
+            let has_k = k != 0 || vars.is_empty();
+            let mut words: Vec<&Word<C::P>> = Vec::with_capacity(vars.len() + 1);
+            let mut degs: Vec<u8> = Vec::with_capacity(vars.len() + 1);
+            if has_k {
+                words.push(&kw);
+                degs.push(0);
+            }
+            for &(d, j) in &vars {
+                words.push(if j < ops.len() { ops[j] } else { &made[j - ops.len()] });
+                degs.push(d);
+            }
+            if words.len() == 1 {
+                let w = words[0];
+                return std::array::from_fn(|i| match known {
+                    Some(v) => {
+                        self.assert_eq_const(&w[i], (v >> i) & 1 == 1);
+                        Bit::C((v >> i) & 1 == 1)
+                    }
+                    None => self.lower(&w[i]),
+                });
+            }
+            if let Some(plan) = self.plan(&degs, known.is_none() as u8) {
+                return self.sum_direct(&words, cin, known, &plan);
+            }
+            // The longest prefix that fits as a committed partial sum.
+            let fit = (2..words.len()).rev().find_map(|n| self.plan(&degs[..n], 1).map(|p| (n, p)));
+            let (drop, word) = match fit {
+                Some((n, plan)) => {
+                    let m = self.sum_direct(&words[..n], cin, None, &plan);
+                    (k, cin) = (0, false);
+                    (n - has_k as usize, m)
+                }
+                // Not even two words fit: commit the bits of the word of highest degree.
+                None => {
+                    let low = self.lower_word(words[words.len() - 1]);
+                    vars.rotate_right(1);
+                    (1, low)
+                }
+            };
+            vars.drain(..drop);
+            vars.push((wdeg(self, &word).max(1), ops.len() + made.len()));
+            made.push(word);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Plain values with degrees; checks that no wire or constraint exceeds the budget.
+    pub(crate) struct Plain {
+        pub(crate) dmax: usize,
+        pub(crate) commits: usize,
+        pub(crate) ok: bool,
+    }
+    impl Core for Plain {
+        type P = (usize, bool);
+        fn deg(&self, p: &Self::P) -> usize { p.0 }
+        fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
+        fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
+        fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+            assert!(a.0 + b.0 <= self.dmax, "product of degree {} at budget {}", a.0 + b.0, self.dmax);
+            (a.0 + b.0, a.1 & b.1)
+        }
+        fn input(&mut self, val: bool) -> Self::P { (1, val) }
+        fn commit(&mut self, a: &Self::P) -> Self::P {
+            assert!(a.0 <= self.dmax);
+            self.commits += 1;
+            (1, a.1)
+        }
+        fn assert_zero(&mut self, a: &Self::P) {
+            assert!(a.0 <= self.dmax);
+            self.ok &= !a.1;
+        }
+        fn fail(&mut self) { self.ok = false; }
+    }
+
+    fn value(w: &Word<(usize, bool)>) -> u32 {
+        w.iter().enumerate().fold(0, |a, (i, b)| a | (matches!(b, Bit::C(true) | Bit::V((_, true))) as u32) << i)
+    }
+
+    /// Sums of words of mixed degrees and constants equal the integer sum mod 2^32 at every degree budget,
+    /// and a wrong known output breaks a constraint.
+    #[test]
+    fn sum_matches_integers() {
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        let mut rnd = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 32) as u32
+        };
+        for dmax in 2..=10 {
+            for trial in 0..300 {
+                let mut ctx = Ctx::new(Plain { dmax, commits: 0, ok: true }, dmax);
+                let n = 1 + rnd() as usize % 7;
+                let (mut words, mut total) = (Vec::new(), 0u32);
+                for _ in 0..n {
+                    let (v, kind) = (rnd(), rnd() % 6);
+                    // A constant, a word of degree 1 to 3, or one with constant bits in it.
+                    let d = 1 + (rnd() as usize % 3).min(dmax - 1);
+                    let mask = if kind == 5 { rnd() } else { 0 };
+                    let w: Word<(usize, bool)> = std::array::from_fn(|i| {
+                        let b = (v >> i) & 1 == 1;
+                        if kind == 0 || (mask >> i) & 1 == 1 { Bit::C(b) } else { Bit::V((d, b)) }
+                    });
+                    total = total.wrapping_add(v);
+                    words.push(w);
+                }
+                let cin = rnd() % 2 == 1;
+                total = total.wrapping_add(cin as u32);
+                let refs: Vec<&Word<_>> = words.iter().collect();
+                match trial % 3 {
+                    0 => {
+                        let z = ctx.sum(&refs, cin, None);
+                        assert_eq!(value(&z), total, "dmax {dmax}, {n} words");
+                        assert!(z.iter().all(|b| ctx.deg(b) <= 1));
+                        assert!(ctx.core.ok);
+                    }
+                    1 => {
+                        ctx.sum(&refs, cin, Some(total));
+                        assert!(ctx.core.ok);
+                    }
+                    _ => {
+                        ctx.sum(&refs, cin, Some(total ^ 1 << (rnd() % 32)));
+                        assert!(!ctx.core.ok, "dmax {dmax}: a wrong sum passed");
                     }
                 }
-                // next carry = x*y ^ c*(x^y)
-                let p1 = self.and(&x[i], &y[i]);
-                let p2 = self.and(&c, &xy);
-                c = self.xor(&p1, &p2);
             }
-            z.push(zi);
         }
-        z.try_into().ok().unwrap()
+    }
+
+    /// The trees reach the degrees that an exhaustive search over carry-save trees gives.
+    #[test]
+    fn plans_are_tight() {
+        // Operand degrees, and the least budget at which they fit in one tree with a committed output.
+        for (degs, need) in [(&[1u8, 1][..], 2), (&[1, 1, 1], 3), (&[1, 1, 1, 1], 5), (&[1, 1, 1, 2], 6), (&[0, 1, 1, 1, 1], 6), (&[1, 1, 1, 1, 2], 8), (&[0, 1, 1, 1, 1, 2], 10)] {
+            for dmax in 2..=10 {
+                let mut ctx = Ctx::new(Plain { dmax, commits: 0, ok: true }, dmax);
+                assert_eq!(ctx.plan(degs, 1).is_some(), dmax >= need, "{degs:?} at budget {dmax}");
+            }
+        }
     }
 }

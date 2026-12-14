@@ -20,7 +20,7 @@ impl Sha256Preimage {
 impl Relation for Sha256Preimage {
     type Witness = [u8];
     /// Kept from the minikey prover, so that its proofs stay valid.
-    const DOMAIN: &'static [u8] = b"minikey-voleith v1";
+    const DOMAIN: &'static [u8] = b"minikey-voleith v2";
 
     fn public_inputs(&self) -> Vec<u8> {
         let mut out = (self.len as u64).to_le_bytes().to_vec();
