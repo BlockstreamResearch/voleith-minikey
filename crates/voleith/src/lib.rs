@@ -32,7 +32,6 @@ use gf::F;
 use rand::{Rng, RngExt};
 use rayon::prelude::*;
 use transcript::Transcript;
-use voleith_gadgets::Ctx;
 use vole::*;
 use vole_check::*;
 
@@ -154,15 +153,14 @@ pub struct Layout {
 /// whether every constraint holds.
 #[doc(hidden)]
 pub fn witness<R: Relation>(p: &Params, rel: &R, witness: Option<&R::Witness>) -> (Vec<bool>, usize, bool) {
-    let mut ctx = Ctx::new(WitnessCore { w: vec![], n_constraints: 0, ok: true }, p.dmax);
-    rel.synthesize(&mut ctx, witness);
-    (ctx.core.w, ctx.core.n_constraints, ctx.core.ok)
+    let v = backends::values(rel, p.dmax, witness);
+    (v.w, v.n_constraints, v.ok)
 }
 
 #[doc(hidden)]
 pub fn layout<R: Relation>(p: &Params, rel: &R) -> Layout {
-    let (w, n_constraints, _) = witness(p, rel, None);
-    layout_from(p, w.len(), n_constraints)
+    let tape = Tape::get(rel, p.dmax);
+    layout_from(p, tape.n_bits, tape.n_constraints)
 }
 
 fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
@@ -273,24 +271,16 @@ fn quicksilver_coeffs(tr: &mut Transcript) -> Coeffs {
     Coeffs::new(tr.challenge_stream(b"quicksilver"))
 }
 
-/// Runs the prover's side of the constraint check: the `dmax` QuickSilver coefficients.
-/// The prover backend reads the committed bits from `w`, so the relation needs no witness here.
-fn constraint_sums<const N: usize, R: Relation>(p: &Params, rel: &R, w: &[bool], v: &[u128], r: Coeffs) -> Vec<F> {
-    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, acc: [F::ZERO; N] };
-    let mut ctx = Ctx::new(core, p.dmax);
-    rel.synthesize(&mut ctx, None);
-    ctx.core.acc[..p.dmax].to_vec()
-}
-
 /// Proves in zero knowledge that the prover knows `witness` satisfying `rel`, bound to `msg`.
 ///
 /// Panics if `p` or `rel` is not valid, or if `witness` does not satisfy `rel`.
 pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
     assert!(p.is_valid(), "unsupported parameters {p:?}");
     assert!(rel.is_valid(), "unsupported relation instance");
-    let (w, nc, ok) = self::witness(p, rel, Some(witness));
+    let (tape, w) = Tape::get_with(rel, p.dmax, Some(witness));
+    let (w, ok) = w.expect("a pass on the witness");
     assert!(ok, "the witness does not satisfy the relation");
-    prove_with(p, rel, msg, w, nc)
+    prove_with(p, rel, &tape, msg, w)
 }
 
 /// Runs the prover on an arbitrary assignment of the committed bits, satisfying or not.
@@ -298,12 +288,11 @@ pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 
 /// assignment.
 #[doc(hidden)]
 pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
-    let nc = witness(p, rel, None).1;
-    prove_with(p, rel, msg, w, nc)
+    prove_with(p, rel, &Tape::get(rel, p.dmax), msg, w)
 }
 
-fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
-    let lay = layout_from(p, w.len(), nc);
+fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: Vec<bool>) -> Proof {
+    let lay = layout_from(p, w.len(), tape.n_constraints);
     let bavc = p.bavc();
     let mut rng = rand::rng();
     let mut iv_pre = [0u8; 16];
@@ -418,21 +407,11 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let r = quicksilver_coeffs(&mut tr);
+    let mut r = quicksilver_coeffs(&mut tr);
     drop(cols);
 
     // 4. Constraint check.
-    // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
-    let acc = {
-        // Wires are polynomials of fixed size: the smallest that holds the degree budget.
-        let v = &rows[lay.w0..lay.w0 + lay.l];
-        match p.dmax {
-            ..=6 => constraint_sums::<7, R>(p, rel, &w, v, r),
-            7..=10 => constraint_sums::<11, R>(p, rel, &w, v, r),
-            11..=16 => constraint_sums::<17, R>(p, rel, &w, v, r),
-            _ => constraint_sums::<{ DMAX + 1 }, R>(p, rel, &w, v, r),
-        }
-    };
+    let acc = tape.prove(&w, &rows[lay.w0..lay.w0 + lay.l], &mut r);
     drop(rows);
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
@@ -483,7 +462,8 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     if !p.is_valid() || !rel.is_valid() {
         return false;
     }
-    let lay = layout(p, rel);
+    let tape = Tape::get(rel, p.dmax);
+    let lay = layout_from(p, tape.n_bits, tape.n_constraints);
     let bavc = p.bavc();
     if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
@@ -586,7 +566,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let r = quicksilver_coeffs(&mut tr);
+    let mut r = quicksilver_coeffs(&mut tr);
     drop(cols);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
@@ -594,13 +574,9 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     for i in 1..=DMAX {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
-    let core = VerifierCore { q: &rows[lay.w0..lay.w0 + lay.l], d: &pf.d, next: 0, dmax: p.dmax, r, delta_pow, acc: F::ZERO, failed: false };
-    let mut ctx = Ctx::new(core, p.dmax);
-    rel.synthesize(&mut ctx, None);
-    if ctx.core.failed {
+    let Some(mut a0) = tape.verify(&rows[lay.w0..lay.w0 + lay.l], &pf.d, &delta_pow, &mut r) else {
         return false;
-    }
-    let mut a0 = ctx.core.acc;
+    };
     for (&dp, &qm) in delta_pow.iter().zip(&qstar[..nm]) {
         a0 += dp * qm;
     }

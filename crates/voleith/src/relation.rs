@@ -3,6 +3,9 @@ use voleith_gadgets::{Core, Ctx};
 
 /// A relation: public inputs, a witness, and a circuit over them. The prover, the verifier
 /// and the layout all run [`Relation::synthesize`], so they agree on the commit order.
+///
+/// The shape of the circuit may depend on the public inputs and the degree budget only: it is
+/// recorded once and cached by the type of the relation, its public inputs and the budget.
 pub trait Relation {
     /// The witness the prover knows.
     type Witness: ?Sized;

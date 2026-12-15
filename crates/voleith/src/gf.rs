@@ -40,15 +40,17 @@ pub fn mul_soft(a: u128, b: u128) -> u128 {
 /// x86-64: whether the CPU has carry-less multiply, detected at run time so that no RUSTFLAGS are needed.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn has_clmul() -> bool {
+pub(crate) fn has_clmul() -> bool {
     use std::sync::LazyLock;
     static CLMUL: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("pclmulqdq"));
     *CLMUL
 }
 
+/// The 255-bit carry-less product of `a` and `b`, as (high, low) halves.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq,sse2")]
-unsafe fn mul_clmul(a: u128, b: u128) -> u128 {
+#[inline]
+unsafe fn clmul128_x86(a: u128, b: u128) -> (u128, u128) {
     use std::arch::x86_64::*;
     let x = _mm_set_epi64x((a >> 64) as i64, a as i64);
     let y = _mm_set_epi64x((b >> 64) as i64, b as i64);
@@ -58,36 +60,80 @@ unsafe fn mul_clmul(a: u128, b: u128) -> u128 {
     // SAFETY: __m128i and u128 have the same size.
     let (lo, hi, mid): (u128, u128, u128) =
         unsafe { (std::mem::transmute(lo), std::mem::transmute(hi), std::mem::transmute(mid)) };
-    reduce(hi ^ (mid >> 64), lo ^ (mid << 64))
+    (hi ^ (mid >> 64), lo ^ (mid << 64))
 }
 
+/// The 255-bit carry-less product of `a` and `b`, as (high, low) halves.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn mul_impl(a: u128, b: u128) -> u128 {
+fn clmul128(a: u128, b: u128) -> (u128, u128) {
     if has_clmul() {
         // SAFETY: the CPU supports PCLMULQDQ (checked above).
-        unsafe { mul_clmul(a, b) }
+        unsafe { clmul128_x86(a, b) }
     } else {
-        mul_soft(a, b)
+        clmul128_soft(a, b)
     }
 }
 
 /// AArch64 (Apple Silicon included): PMULL, part of the AES extension every Apple core has.
 #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
 #[inline(always)]
-fn mul_impl(a: u128, b: u128) -> u128 {
+fn clmul128(a: u128, b: u128) -> (u128, u128) {
     use std::arch::aarch64::*;
     let (a0, a1) = (a as u64, (a >> 64) as u64);
     let (b0, b1) = (b as u64, (b >> 64) as u64);
     // SAFETY: the `aes` target feature is enabled at compile time.
     let (lo, hi, mid) = unsafe { (vmull_p64(a0, b0), vmull_p64(a1, b1), vmull_p64(a0, b1) ^ vmull_p64(a1, b0)) };
-    reduce(hi ^ (mid >> 64), lo ^ (mid << 64))
+    (hi ^ (mid >> 64), lo ^ (mid << 64))
 }
 
 #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "aes"))))]
 #[inline(always)]
+fn clmul128(a: u128, b: u128) -> (u128, u128) {
+    clmul128_soft(a, b)
+}
+
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "aes"), allow(dead_code))]
+fn clmul128_soft(a: u128, b: u128) -> (u128, u128) {
+    let (a0, a1) = (a as u64, (a >> 64) as u64);
+    let (b0, b1) = (b as u64, (b >> 64) as u64);
+    let mid = clmul64_soft(a0, b1) ^ clmul64_soft(a1, b0);
+    (clmul64_soft(a1, b1) ^ (mid >> 64), clmul64_soft(a0, b0) ^ (mid << 64))
+}
+
+#[inline(always)]
 fn mul_impl(a: u128, b: u128) -> u128 {
-    mul_soft(a, b)
+    let (hi, lo) = clmul128(a, b);
+    reduce(hi, lo)
+}
+
+/// A product in GF(2^128) before its reduction. Sums of products reduce once, at the end.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wide {
+    hi: u128,
+    lo: u128,
+}
+
+impl Wide {
+    pub const ZERO: Wide = Wide { hi: 0, lo: 0 };
+    /// `a * b`, unreduced.
+    #[inline(always)]
+    pub fn mul(a: F, b: F) -> Wide {
+        let (hi, lo) = clmul128(a.0, b.0);
+        Wide { hi, lo }
+    }
+    #[inline(always)]
+    pub fn reduce(self) -> F {
+        F(reduce(self.hi, self.lo))
+    }
+}
+
+impl AddAssign for Wide {
+    #[inline(always)]
+    fn add_assign(&mut self, o: Wide) {
+        self.hi ^= o.hi;
+        self.lo ^= o.lo;
+    }
 }
 
 impl Add for F {
@@ -212,8 +258,13 @@ mod tests {
         let mut y: u128 = 0xdeadbeefcafebabe_1122334455667788;
         for _ in 0..1000 {
             assert_eq!(mul_impl(x, y), mul_soft(x, y));
+            assert_eq!(clmul128(x, y), clmul128_soft(x, y));
+            let mut s = Wide::mul(F(x), F(y));
+            s += Wide::mul(F(y), F(x ^ y));
+            assert_eq!(s.reduce().0, mul_soft(x, y) ^ mul_soft(y, x ^ y));
             x = x.rotate_left(13) ^ y.wrapping_mul(3);
             y = y.rotate_left(7) ^ x;
         }
     }
 }
+impl Wide { #[inline(always)] pub fn fake(a: F, b: F) -> Wide { Wide { hi: a.0, lo: b.0 } } }
