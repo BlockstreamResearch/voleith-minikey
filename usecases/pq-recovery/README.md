@@ -188,15 +188,15 @@ The settings are those of the `voleith` crate. Every one gives a 128-bit `Delta`
 
 | Setting | Vectors `tau` | `w_grind` | Leaves per vector | `t_open` | Degree | CRT masks |
 |---|---|---|---|---|---|---|
-| `Params::with_tau(22)` | 22 | 8 | 2^5 to 2^6 | 104 | 10 | no |
-| `Params::FAST` | 16 | 8 | 2^7 to 2^8 | 110 | 10 | yes |
-| `Params::SMALL` | 11 | 12 | 2^10 to 2^11 | 108 | 10 | yes |
-| `Params::with_tau(10)` | 10 | 12 | 2^11 to 2^12 | 109 | 10 | yes |
-| `Params::with_tau(8)` | 8 | 16 | 2^14 | 106 | 10 | yes |
-| `Params::with_tau(7)` | 7 | 16 | 2^16 | 107 | 10 | yes |
-| `Params::with_tau(6)` | 6 | 20 | 2^18 | 104 | 10 | yes |
+| `Params::with_tau(22)` | 22 | 8 | 2^5 to 2^6 | 90 | 10 | no |
+| `Params::FAST` | 16 | 8 | 2^7 to 2^8 | 95 | 10 | yes |
+| `Params::SMALL` | 11 | 12 | 2^10 to 2^11 | 103 | 10 | yes |
+| `Params::with_tau(10)` | 10 | 13 | 2^11 to 2^12 | 104 | 10 | yes |
+| `Params::with_tau(8)` | 8 | 16 | 2^14 | 104 | 10 | yes |
+| `Params::with_tau(7)` | 7 | 18 | 2^15 to 2^16 | 105 | 10 | yes |
+| `Params::with_tau(6)` | 6 | 20 | 2^18 | 103 | 10 | yes |
 | `Params::with_tau(5)` | 5 | 24 | 2^20 to 2^21 | 101 | 10 | yes |
-| `Params::with_tau(4)` | 4 | 24 | 2^26 | 101 | 10 | yes |
+| `Params::with_tau(4)` | 4 | 28 | 2^25 | 98 | 10 | yes |
 
 `tau` trades time for size: the prover expands about `tau * 2^((128 - w_grind)/tau)` leaves, while the proof grows linearly with `tau`. The settings use degree 10; `Params { dmax: 6, ..p }`, the budget of most benchmarks below (taken before the settings moved to 10), commits more bits for 0.7 bits more soundness. Budgets up to 24 are supported; only the relation on the private key gains from them, and 24 costs 1.3 bits against degree 10.
 
