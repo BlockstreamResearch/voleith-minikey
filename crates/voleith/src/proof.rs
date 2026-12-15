@@ -2,7 +2,7 @@
 use crate::gf::F;
 use crate::vole::{Com, Seed};
 use crate::vole_check::VOLE_CHECK_BITS;
-use crate::{layout, Layout, Params, Relation};
+use crate::{deltas, layout, Layout, Params, Relation};
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
 /// [`Proof::from_bytes`] to move it around.
@@ -28,7 +28,7 @@ pub struct Proof {
     pub delta: u128,
     /// Grinding counter
     pub ctr: u32,
-    /// The seeds that open the vector commitment, padded with zeros to `t_open` seeds.
+    /// The seeds that open the vector commitment: as many as Delta needs, at most `t_open`.
     pub nodes: Vec<Seed>,
     /// The commitment of the hidden leaf of each vector.
     pub hidden_coms: Vec<Com>,
@@ -76,7 +76,8 @@ impl Proof {
     }
 
     /// Packed encoding: every field at its exact bit length, back to back, no length prefixes (the
-    /// parameters and the statement fix every length). Delta has only the bits that the vectors cover.
+    /// parameters, the statement and Delta fix every length). Delta has only the bits that the vectors cover,
+    /// and the opening has as many seeds as Delta needs.
     pub fn to_bytes(&self) -> Vec<u8> {
         let w = self.nbits;
         let mut out = Writer::default();
@@ -127,7 +128,12 @@ impl Proof {
         let a_tilde = (1..p.dmax).map(|_| r.int(128).map(F)).collect::<Option<Vec<_>>>()?;
         let delta = r.int(w.delta)?;
         let ctr = r.int(w.ctr)? as u32;
-        let nodes = (0..p.t_open).map(|_| r.array()).collect::<Option<Vec<Seed>>>()?;
+        // Delta fixes the size of the opening.
+        let n_open = p.bavc().open_size(&deltas(&p.bavc(), delta));
+        if n_open > p.t_open {
+            return None;
+        }
+        let nodes = (0..n_open).map(|_| r.array()).collect::<Option<Vec<Seed>>>()?;
         let hidden_coms = (0..p.tau).map(|_| r.array()).collect::<Option<Vec<Com>>>()?;
         // Exactly the bytes needed, and the padding of the last one is zero.
         if r.pos.div_ceil(8) != bytes.len() || (r.pos % 8 != 0 && bytes[bytes.len() - 1] >> (r.pos % 8) != 0) {

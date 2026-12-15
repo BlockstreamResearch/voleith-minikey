@@ -302,18 +302,13 @@ fn tampered_proofs_are_rejected() {
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
         ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
         ("missing opening seed", Box::new(|q| { q.nodes.pop(); })),
+        ("extra opening seed", Box::new(|q| q.nodes.push([0; 16]))),
     ];
     for (what, f) in tamper {
         let mut q = pf.clone();
         f(&mut q);
         assert!(!verify(&p, &st, &q), "tampered {what} accepted");
     }
-    // The padding of the opening must stay zero. A strict t_open often leaves none, so take a proof that has some.
-    let (st, mut q) = (1..).map(|m| prove(&p, Kind::Hash160, PK, &[m; 32]).unwrap()).find(|(_, q)| q.nodes.last() == Some(&[0; 16])).unwrap();
-    assert!(verify(&p, &st, &q));
-    let pad = q.nodes.iter().rposition(|s| *s != [0; 16]).unwrap() + 1;
-    q.nodes[pad][0] ^= 1;
-    assert!(!verify(&p, &st, &q), "tampered opening padding accepted");
 }
 
 #[test]

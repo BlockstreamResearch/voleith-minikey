@@ -509,8 +509,7 @@ fn prove_with<R: Relation>(
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);
-    let (mut nodes, hidden) = bavc.open(&root, &iv, &ds);
-    nodes.resize(p.t_open, [0u8; 16]);
+    let (nodes, hidden) = bavc.open(&root, &iv, &ds);
     let hidden_coms = hidden.iter().enumerate().map(|(i, s)| leaf_com(&iv, i, ds[i], s)).collect();
     let a_tilde = a_tilde[1..].to_vec();
     let nbits = Widths::new(p, &lay);
@@ -527,7 +526,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     let circuit = Circuit::get(rel, p.dmax, true);
     let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
-    if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
+    if pf.corrections.len() != p.tau - 1 || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
         || (!p.crt && pf.u_tilde[1] >> 16 != 0)
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
@@ -543,14 +542,14 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     }
     let ds = deltas(&bavc, dp);
 
-    // Rebuild the tree; the padding of the opening must be zero.
+    // Rebuild the tree from exactly the seeds that Delta needs.
     let n_open = bavc.open_size(&ds);
-    if n_open > p.t_open || pf.nodes[n_open..].iter().any(|s| *s != [0u8; 16]) {
+    if n_open > p.t_open || pf.nodes.len() != n_open {
         return false;
     }
     let mut tr = Transcript::new(p, rel, msg, &pf.iv_pre);
     let iv = tr.iv();
-    let Some(open) = bavc.opening(&pf.nodes[..n_open], &ds) else {
+    let Some(open) = bavc.opening(&pf.nodes, &ds) else {
         return false;
     };
 
