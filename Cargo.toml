@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voleith", "crates/gadgets", "crates/relations", "usecases/minikey", "bench"]
+members = ["crates/voleith", "crates/gadgets", "crates/relations", "usecases/minikey", "usecases/pq-recovery", "bench"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,10 +15,14 @@ blake3 = "1"
 rayon = "1"
 rand = "0.10"
 sha2 = "0.10"
+ripemd = "0.1"
+num-bigint = "0.4"
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "alloc"] }
 voleith = { path = "crates/voleith" }
 voleith-gadgets = { path = "crates/gadgets" }
 voleith-relations = { path = "crates/relations" }
 voleith-minikey = { path = "usecases/minikey" }
+voleith-pq-recovery = { path = "usecases/pq-recovery" }
 
 [profile.release]
 opt-level = 3
