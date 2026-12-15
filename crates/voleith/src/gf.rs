@@ -196,6 +196,41 @@ fn mul_impl(a: u128, b: u128) -> u128 {
     p.0
 }
 
+/// `a[i] * b[i]` for every `i`, unreduced, with multiplier `M`.
+#[inline(always)]
+fn wide_each_with<M: Clmul, const L: usize>(a: [F; L], b: [F; L]) -> [Wide; L] {
+    // A loop rather than `from_fn`, whose closure would not inherit the target features of the caller.
+    let mut o = [Wide::ZERO; L];
+    for i in 0..L {
+        o[i] = M::wide(a[i], b[i]);
+    }
+    o
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq,sse2")]
+unsafe fn wide_each_x86<const L: usize>(a: [F; L], b: [F; L]) -> [Wide; L] {
+    wide_each_with::<Pclmul, L>(a, b)
+}
+
+/// `a[i] * b[i]` for every `i`, unreduced, with the best multiplier the CPU has, in one call: for code outside
+/// the kernels, where every product on its own would be a call.
+#[inline(always)]
+pub(crate) fn wide_each<const L: usize>(a: [F; L], b: [F; L]) -> [Wide; L] {
+    #[cfg(target_arch = "x86_64")]
+    let p = if has_clmul() {
+        // SAFETY: the CPU supports PCLMULQDQ (checked above).
+        unsafe { wide_each_x86(a, b) }
+    } else {
+        wide_each_with::<Soft, L>(a, b)
+    };
+    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    let p = wide_each_with::<Pmull, L>(a, b);
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "aes"))))]
+    let p = wide_each_with::<Soft, L>(a, b);
+    p
+}
+
 /// A product in GF(2^128) before its reduction. Sums of products reduce once, at the end.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wide {

@@ -161,8 +161,8 @@ pub fn witness<R: Relation>(p: &Params, rel: &R, witness: Option<&R::Witness>) -
 
 #[doc(hidden)]
 pub fn layout<R: Relation>(p: &Params, rel: &R) -> Layout {
-    let tape = Tape::get(rel, p.dmax);
-    layout_from(p, tape.n_bits, tape.n_constraints)
+    let c = Circuit::get(rel, p.dmax, false);
+    layout_from(p, c.n_bits, c.n_constraints)
 }
 
 fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
@@ -379,8 +379,8 @@ fn commit_vole(p: &Params, lay: &Layout, root: &[u8; 16], iv: &Iv, tops: &[u128]
 pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
     assert!(p.is_valid(), "unsupported parameters {p:?}");
     assert!(rel.is_valid(), "unsupported relation instance");
-    let (tape, built) = Tape::get_with(rel, p.dmax, Some(witness));
-    prove_with(p, rel, &tape, msg, || {
+    let (circuit, built) = Circuit::get_with(rel, p.dmax, Some(witness), true);
+    prove_with(p, rel, &circuit, msg, || {
         let (w, ok) = built.unwrap_or_else(|| {
             let v = backends::values(rel, p.dmax, Some(witness));
             (v.w, v.ok)
@@ -395,15 +395,15 @@ pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 
 /// assignment.
 #[doc(hidden)]
 pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
-    let tape = Tape::get(rel, p.dmax);
-    assert_eq!(w.len(), tape.n_bits, "one value per committed bit");
-    prove_with(p, rel, &tape, msg, || w)
+    let circuit = Circuit::get(rel, p.dmax, true);
+    assert_eq!(w.len(), circuit.n_bits, "one value per committed bit");
+    prove_with(p, rel, &circuit, msg, || w)
 }
 
 /// The prover, given the pass that gives the committed bits: it runs on this thread while the pool builds
 /// the VOLE, which does not need them.
-fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: impl FnOnce() -> Vec<bool>) -> Proof {
-    let lay = layout_from(p, tape.n_bits, tape.n_constraints);
+fn prove_with<R: Relation>(p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32], w: impl FnOnce() -> Vec<bool>) -> Proof {
+    let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
     let mut rng = rand::rng();
     let mut iv_pre = [0u8; 16];
@@ -434,10 +434,10 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let r = quicksilver_coeffs(&mut tr, tape.n_constraints);
+    let r = quicksilver_coeffs(&mut tr, circuit.n_constraints);
 
     // 4. Constraint check.
-    let acc = tape.prove(&w, &rows[lay.w0..lay.w0 + lay.l], &r);
+    let acc = circuit.prove(rel, &w, &rows[lay.w0..lay.w0 + lay.l], &r);
     drop(rows);
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
@@ -485,8 +485,8 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     if !p.is_valid() || !rel.is_valid() {
         return false;
     }
-    let tape = Tape::get(rel, p.dmax);
-    let lay = layout_from(p, tape.n_bits, tape.n_constraints);
+    let circuit = Circuit::get(rel, p.dmax, true);
+    let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
     if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
@@ -584,7 +584,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let r = quicksilver_coeffs(&mut tr, tape.n_constraints);
+    let r = quicksilver_coeffs(&mut tr, circuit.n_constraints);
     drop(cols);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
@@ -592,7 +592,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     for i in 1..=DMAX {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
-    let Some(mut a0) = tape.verify(&rows[lay.w0..lay.w0 + lay.l], &pf.d, &delta_pow, &r) else {
+    let Some(mut a0) = circuit.verify(rel, &rows[lay.w0..lay.w0 + lay.l], &pf.d, &delta_pow, &r) else {
         return false;
     };
     for (&dp, &qm) in delta_pow.iter().zip(&qstar[..nm]) {

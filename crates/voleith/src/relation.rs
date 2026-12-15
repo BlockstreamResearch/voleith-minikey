@@ -5,8 +5,9 @@ use voleith_gadgets::{Core, Ctx};
 /// and the layout all run [`Relation::synthesize`], so they agree on the commit order.
 ///
 /// The shape of the circuit may depend on the public inputs and the degree budget only: it is
-/// recorded once and cached by the type of the relation, its public inputs and the budget.
-pub trait Relation {
+/// counted or recorded once and cached by the type of the relation, its public inputs and the
+/// budget. The prover runs it on several threads at once.
+pub trait Relation: Sync {
     /// The witness the prover knows.
     type Witness: ?Sized;
     /// Domain separator, absorbed into the transcript before the parameters.

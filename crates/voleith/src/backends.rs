@@ -1,8 +1,10 @@
-//! The circuit as a tape: one symbolic pass of [`Relation::synthesize`] records every gate on wire indices with
-//! its degrees resolved, and the prover and the verifier run the tape. The shape of the circuit depends only on
-//! the relation instance and the degree budget, so tapes are cached by them.
+//! The prover's and the verifier's passes over the circuit. They run [`Relation::synthesize`] directly, on wires
+//! that hold field elements; or, for a small circuit that runs again and again, a tape: one symbolic pass records
+//! every gate on wire indices with its degrees resolved, and the passes run the tape, several times faster. The
+//! shape of the circuit depends only on the relation instance and the degree budget, so circuits are cached by them.
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
@@ -13,7 +15,7 @@ use crate::gf::Pmull;
 use crate::gf::Pclmul;
 #[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
 use crate::gf::Soft;
-use crate::gf::{Clmul, Wide, F};
+use crate::gf::{wide_each, Clmul, Wide, F};
 use crate::Relation;
 use voleith_gadgets::{Core, Ctx};
 
@@ -28,7 +30,7 @@ pub fn coeffs(mut xof: blake3::OutputReader, n: usize) -> Vec<F> {
     buf.chunks_exact(16).map(|c| F(u128::from_le_bytes(c.try_into().unwrap()))).collect()
 }
 
-/// What a gate does. The passes scale their wires so that XOR and AND need no degrees (see [`Tape::prove`]).
+/// What a gate does. The passes scale their wires so that XOR and AND need no degrees (see [`Circuit::prove`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// `out = a ^ b`; NOT is the XOR with [`ONE`].
@@ -111,13 +113,11 @@ pub(crate) struct Builder {
     n_constraints: usize,
     /// Every constraint holds.
     ok: bool,
-    /// A constraint between constants fails.
-    failed: bool,
 }
 
 impl Builder {
     fn new() -> Self {
-        Builder { gates: vec![], wires: ZERO + 1, w: vec![], n_constraints: 0, ok: true, failed: false }
+        Builder { gates: vec![], wires: ZERO + 1, w: vec![], n_constraints: 0, ok: true }
     }
 
     /// Records a gate on the wires `ins` whose wire has degree `d` and value `v`.
@@ -164,10 +164,8 @@ impl Core for Builder {
         self.ok &= !a.v();
         self.push(Kind::Assert, [a.id(), ZERO, ZERO, ZERO], 0, false);
     }
-    fn fail(&mut self) {
-        self.ok = false;
-        self.failed = true;
-    }    // The values only choose committed bits: the gates recorded do not depend on them.
+    fn fail(&mut self) { self.ok = false; }
+    // The values only choose committed bits: the gates recorded do not depend on them.
     fn val(&self, a: &Wire) -> bool { a.v() }
 }
 
@@ -176,70 +174,181 @@ pub(crate) struct Values {
     pub w: Vec<bool>,
     pub n_constraints: usize,
     pub ok: bool,
+    /// The gates that a tape would record.
+    gates: usize,
+    /// A constraint between constants fails.
+    failed: bool,
 }
 
 impl Core for Values {
     type P = (u8, bool);
     fn deg(&self, p: &Self::P) -> usize { p.0 as usize }
-    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
-    fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
-    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0 + b.0, a.1 & b.1) }
+    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        self.gates += 1;
+        (a.0.max(b.0), a.1 ^ b.1)
+    }
+    fn not(&mut self, a: &Self::P) -> Self::P {
+        self.gates += 1;
+        (a.0, !a.1)
+    }
+    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        self.gates += 1;
+        (a.0 + b.0, a.1 & b.1)
+    }
     fn input(&mut self, val: bool) -> Self::P {
+        self.gates += 1;
         self.w.push(val);
         (1, val)
     }
     fn commit(&mut self, a: &Self::P) -> Self::P {
+        self.gates += 1;
         self.w.push(a.1);
         self.n_constraints += 1;
         (1, a.1)
     }
     fn assert_zero(&mut self, a: &Self::P) {
+        self.gates += 1;
         self.n_constraints += 1;
         self.ok &= !a.1;
     }
-    fn fail(&mut self) { self.ok = false; }
+    fn fail(&mut self) {
+        self.ok = false;
+        self.failed = true;
+    }
     fn val(&self, a: &Self::P) -> bool { a.1 }
 }
 
 /// The committed bits of `witness`, the number of constraints and whether every constraint holds.
 pub(crate) fn values<R: Relation>(rel: &R, dmax: usize, witness: Option<&R::Witness>) -> Values {
-    let mut ctx = Ctx::new(Values { w: vec![], n_constraints: 0, ok: true }, dmax);
+    let mut ctx = Ctx::new(Values { w: vec![], n_constraints: 0, ok: true, gates: 0, failed: false }, dmax);
     rel.synthesize(&mut ctx, witness);
     ctx.core
 }
 
-/// A circuit ready to run: its gates on slots, in runs of one kind.
-pub struct Tape {
-    ops: Vec<Op>,
-    /// The gates come in runs of one kind: the kind and the length of each.
-    runs: Vec<(Kind, u32)>,
-    /// Wires that are live at once.
-    slots: usize,
-    dmax: usize,
+/// A wire of the direct passes: its degree, and its polynomial at each of `L` points `x` divided by `x^d`, as
+/// on the tape (see [`Circuit::prove`]).
+#[derive(Clone, Copy)]
+struct Evals<const L: usize> {
+    d: u8,
+    e: [F; L],
+}
+
+/// The pass that runs the circuit directly at `L` points, with the arithmetic of [`Tape::eval`]: committed bit
+/// `j` is `bit(j)` with the tag `tags[j]`, and constraint `k` has the coefficient `r[k]`.
+struct Direct<'a, B, const L: usize> {
+    bit: B,
+    tags: &'a [u128],
+    /// `1 / x` at the points.
+    inv: [F; L],
+    r: &'a [F],
+    /// The next committed bit and the next constraint.
+    j: usize,
+    k: usize,
+    acc: [Wide; L],
+}
+
+impl<'a, B: Fn(usize) -> bool, const L: usize> Direct<'a, B, L> {
+    /// The sums at the points (see [`Tape::sums`]) of the circuit of `rel`.
+    fn sums<R: Relation>(rel: &R, dmax: usize, bit: B, tags: &'a [u128], inv: [F; L], r: &'a [F]) -> [F; L] {
+        let core = Direct { bit, tags, inv, r, j: 0, k: 0, acc: [Wide::ZERO; L] };
+        let mut ctx = Ctx::new(core, dmax);
+        rel.synthesize(&mut ctx, None);
+        ctx.core.acc.map(Wide::reduce)
+    }
+
+    fn fresh(&mut self) -> Evals<L> {
+        let (t, b) = (F(self.tags[self.j]), F::from_bit((self.bit)(self.j)));
+        self.j += 1;
+        Evals { d: 1, e: wide_each([t; L], self.inv).map(|p| p.reduce() + b) }
+    }
+}
+
+impl<B: Fn(usize) -> bool, const L: usize> Core for Direct<'_, B, L> {
+    type P = Evals<L>;
+    fn deg(&self, p: &Evals<L>) -> usize { p.d as usize }
+    fn xor(&mut self, a: &Evals<L>, b: &Evals<L>) -> Evals<L> {
+        Evals { d: a.d.max(b.d), e: std::array::from_fn(|i| a.e[i] + b.e[i]) }
+    }
+    fn not(&mut self, a: &Evals<L>) -> Evals<L> { Evals { d: a.d, e: a.e.map(|e| e + F::ONE) } }
+    fn mul(&mut self, a: &Evals<L>, b: &Evals<L>) -> Evals<L> {
+        Evals { d: a.d + b.d, e: wide_each(a.e, b.e).map(Wide::reduce) }
+    }
+    fn input(&mut self, _: bool) -> Evals<L> { self.fresh() }
+    fn commit(&mut self, a: &Evals<L>) -> Evals<L> {
+        let y = self.fresh();
+        let z = self.xor(&y, a);
+        self.assert_zero(&z);
+        y
+    }
+    fn assert_zero(&mut self, a: &Evals<L>) {
+        let p = wide_each([self.r[self.k]; L], a.e);
+        self.k += 1;
+        for (acc, p) in self.acc.iter_mut().zip(p) {
+            *acc += p;
+        }
+    }
+    // The counting pass has seen it: a failed circuit does not run.
+    fn fail(&mut self) {}
+    // Only the witness pass chooses committed bits.
+    fn val(&self, _: &Evals<L>) -> bool { false }
+}
+
+/// `$body` with `$x` bound to the points of the slice `$inv` as an array, for the lengths `$n`, as a vector.
+macro_rules! at_points {
+    ($inv:expr, $x:ident => $body:expr, $($n:literal)+) => {
+        match $inv.len() {
+            $($n => {
+                let $x: [F; $n] = $inv.try_into().unwrap();
+                $body.to_vec()
+            })+
+            n => unreachable!("{n} points"),
+        }
+    };
+}
+
+/// A circuit: its counts and, once it has run [`DIRECT_RUNS`] times, its tape if it is small.
+pub struct Circuit {
     /// The number of committed bits.
     pub n_bits: usize,
     pub n_constraints: usize,
     /// A constraint between constants fails: no witness satisfies the circuit.
     failed: bool,
+    /// The gates that a tape records.
+    gates: usize,
+    dmax: usize,
+    /// Prover's and verifier's passes so far.
+    runs: AtomicU32,
+    tape: OnceLock<Tape>,
 }
 
-/// Recently used tapes, by relation type, public inputs and degree budget.
-type Key = (&'static str, Vec<u8>, usize);
-static CACHE: Mutex<Vec<(Key, Arc<Tape>)>> = Mutex::new(Vec::new());
-/// Most tapes cached, and most gates in all of them unless the latest alone has more: a gate takes 20 bytes,
-/// and the relation on a private key has 31M of them.
-const CACHED: usize = 4;
-const CACHED_GATES: usize = 1 << 23;
+/// Passes that run [`Relation::synthesize`] directly before the circuit is recorded on a tape. Recording and
+/// compiling a tape costs about as much as five direct passes, while a process that makes a proof and checks
+/// it runs two, and one that checks a proof one: those never record one. From the third pass on, the passes of
+/// the tape are 2-3x as fast (minikey at degree 10: prove 4.6 -> 2.6 ms, verify 2.6 -> 1.1 ms).
+const DIRECT_RUNS: u32 = 2;
+/// Most gates on a tape (as recorded, before [`fuse`]), so that memory stays within 2x of the direct passes'
+/// 13 MiB: recording and compiling a tape takes about 40 bytes a gate at the peak, and the tape keeps about 12.
+/// The hashes have up to 400K gates (a peak of up to 22 MiB); the BIP32 hops from a midstate 640-740K (31-35 MiB),
+/// the full hops 1.4-1.5M (52-56 MiB) and the relation on a private key 46M (1.8 GiB) run directly.
+const TAPE_GATES: usize = 1 << 19;
 
-impl Tape {
-    /// The tape of `rel` at the budget `dmax`, from the cache or built.
-    pub fn get<R: Relation>(rel: &R, dmax: usize) -> Arc<Tape> {
-        Self::get_with(rel, dmax, None).0
+/// Recently used circuits, by relation type, public inputs and degree budget, at most [`CACHED`].
+type Key = (&'static str, Vec<u8>, usize);
+static CACHE: Mutex<Vec<(Key, Arc<Circuit>)>> = Mutex::new(Vec::new());
+const CACHED: usize = 4;
+
+impl Circuit {
+    /// The circuit of `rel` at the budget `dmax`, from the cache or counted; `run` if a pass will run it, which
+    /// may record its tape (see [`DIRECT_RUNS`]).
+    pub fn get<R: Relation>(rel: &R, dmax: usize, run: bool) -> Arc<Circuit> {
+        Self::get_with(rel, dmax, None, run).0
     }
 
-    /// The tape of `rel`. When it is not cached yet, the pass that builds it also gives, for a witness, the
-    /// committed bits and whether they satisfy every constraint; for a cached tape that is left to [`values`].
-    pub(crate) fn get_with<R: Relation>(rel: &R, dmax: usize, witness: Option<&R::Witness>) -> (Arc<Tape>, Option<(Vec<bool>, bool)>) {
+    /// The circuit of `rel`. When it is counted or recorded here, that pass also gives, for a witness, the
+    /// committed bits and whether they satisfy every constraint; otherwise that is left to [`values`].
+    pub(crate) fn get_with<R: Relation>(
+        rel: &R, dmax: usize, witness: Option<&R::Witness>, run: bool,
+    ) -> (Arc<Circuit>, Option<(Vec<bool>, bool)>) {
         let key = (std::any::type_name::<R>(), rel.public_inputs(), dmax);
         let hit = {
             let mut cache = CACHE.lock().unwrap();
@@ -249,33 +358,112 @@ impl Tape {
                 cache[0].1.clone()
             })
         };
-        if let Some(tape) = hit {
-            return (tape, None);
+        let Some(c) = hit else {
+            let (c, w, ok) = Circuit::count(rel, dmax, witness);
+            let c = Arc::new(c);
+            c.runs.store(run as u32, Ordering::Relaxed);
+            let mut cache = CACHE.lock().unwrap();
+            cache.insert(0, (key, c.clone()));
+            cache.truncate(CACHED);
+            return (c, witness.map(|_| (w, ok)));
+        };
+        let mut built = None;
+        if run && c.runs.fetch_add(1, Ordering::Relaxed) >= DIRECT_RUNS && c.gates <= TAPE_GATES {
+            c.tape.get_or_init(|| {
+                let (tape, w, ok) = Tape::build(rel, dmax, witness);
+                built = witness.map(|_| (w, ok));
+                tape
+            });
         }
-        let (tape, w, ok) = Tape::build(rel, dmax, witness);
-        let tape = Arc::new(tape);
-        let mut cache = CACHE.lock().unwrap();
-        cache.insert(0, (key, tape.clone()));
-        let mut gates = tape.ops.len();
-        let keep = 1 + cache[1..].iter().take_while(|(_, t)| { gates += t.ops.len(); gates <= CACHED_GATES }).count();
-        cache.truncate(keep.min(CACHED));
-        (tape, witness.map(|_| (w, ok)))
+        (c, built)
     }
 
+    /// Counts the circuit of `rel`, without a tape; also gives the committed bits of `witness` and whether they
+    /// satisfy every constraint.
+    fn count<R: Relation>(rel: &R, dmax: usize, witness: Option<&R::Witness>) -> (Circuit, Vec<bool>, bool) {
+        let v = values(rel, dmax, witness);
+        let c = Circuit {
+            n_bits: v.w.len(), n_constraints: v.n_constraints, failed: v.failed, gates: v.gates, dmax,
+            runs: AtomicU32::new(0), tape: OnceLock::new(),
+        };
+        (c, v.w, v.ok)
+    }
+
+    /// The prover's side of the constraint check, from the committed bits `w` and their VOLE tags `v`: every
+    /// wire is a polynomial in `X` whose top coefficient is its value, and the constraint sum is
+    /// `P(X) = sum_k r_k c_k(X) X^(dmax - deg c_k)`. Returns the `dmax` coefficients of `P` below the top one.
+    ///
+    /// `P` is evaluated at `dmax + 1` points, a few per pass and thread, and interpolated. At each point `x`, a
+    /// wire of degree `d` holds its polynomial at `x` divided by `x^d`: then XOR is an addition and AND one
+    /// multiplication whatever the degrees, an input `v + w X` is `v / x + w`, and `P(x)` is `x^dmax` times
+    /// the sum of the `r_k c_k(x) / x^(deg c_k)`. A pass of the tape takes up to 4 points; a direct pass, whose
+    /// cost is mostly the gadgets', takes up to 8, one pass per thread at the largest budget on 4 threads.
+    pub fn prove<R: Relation>(&self, rel: &R, w: &[bool], v: &[u128], r: &[F]) -> Vec<F> {
+        let bit = |j: usize| w[j];
+        match self.tape.get() {
+            Some(t) => coefficients(self.dmax, 4, |inv| at_points!(inv, x => t.sums(bit, v, x, r), 1 2 3 4)),
+            None => coefficients(self.dmax, 8, |inv| {
+                at_points!(inv, x => Direct::sums(rel, self.dmax, bit, v, x, r), 1 2 3 4 5 6 7 8)
+            }),
+        }
+    }
+
+    /// The verifier's side: wires are polynomials as for the prover, with the VOLE keys `q` of the committed
+    /// bits for tags and the witness correction `d` for bits, and the verifier needs `P(Delta)`; `None` if a
+    /// constraint between constants fails. `delta_pow` holds the powers of `Delta`.
+    pub fn verify<R: Relation>(&self, rel: &R, q: &[u128], d: &[u64], delta_pow: &[F; DMAX + 1], r: &[F]) -> Option<F> {
+        if self.failed {
+            return None;
+        }
+        let bit = |j: usize| (d[j / 64] >> (j % 64)) & 1 == 1;
+        let delta = delta_pow[1];
+        if delta == F::ZERO {
+            // No point to divide by: P(0) is the constant coefficient.
+            let w: Vec<bool> = (0..self.n_bits).map(bit).collect();
+            return Some(self.prove(rel, &w, q, r)[0]);
+        }
+        let inv = [delta.inv()];
+        let [s] = match self.tape.get() {
+            Some(t) => t.sums(bit, q, inv, r),
+            None => Direct::sums(rel, self.dmax, bit, q, inv, r),
+        };
+        Some(s * delta_pow[self.dmax])
+    }
+}
+
+/// The `dmax` coefficients of `P` below the top one (see [`Circuit::prove`]) from passes in parallel, each of
+/// which gives the sums at up to `most` of the points from their inverses.
+fn coefficients(dmax: usize, most: usize, pass: impl Fn(&[F]) -> Vec<F> + Sync) -> Vec<F> {
+    let t = interpolation(dmax);
+    let per = t.inv.len().div_ceil(rayon::current_num_threads()).min(most);
+    let sums: Vec<F> = t.inv.par_chunks(per).flat_map_iter(&pass).collect();
+    t.m.iter().map(|row| row.iter().zip(&sums).fold(F::ZERO, |a, (&m, &s)| a + m * s)).collect()
+}
+
+/// A circuit ready to run: its gates on slots, in runs of one kind.
+struct Tape {
+    ops: Vec<Op>,
+    /// The gates come in runs of one kind: the kind and the length of each.
+    runs: Vec<(Kind, u32)>,
+    /// Wires that are live at once.
+    slots: usize,
+}
+
+impl Tape {
     /// Records the circuit on `witness` and compiles it; also gives the committed bits and whether they satisfy
     /// every constraint.
-    pub(crate) fn build<R: Relation>(rel: &R, dmax: usize, witness: Option<&R::Witness>) -> (Tape, Vec<bool>, bool) {
+    fn build<R: Relation>(rel: &R, dmax: usize, witness: Option<&R::Witness>) -> (Tape, Vec<bool>, bool) {
         let mut ctx = Ctx::new(Builder::new(), dmax);
         rel.synthesize(&mut ctx, witness);
         let ok = ctx.core.ok;
-        let (tape, w) = Tape::compile(ctx.core, dmax);
-        (tape, w, ok)
+        let w = std::mem::take(&mut ctx.core.w);
+        (Tape::compile(ctx.core), w, ok)
     }
 
     /// Orders the gates in runs of one kind (see [`schedule`]) and gives every wire a slot, reusing the slots of
     /// wires that are no longer needed so that the arena stays in the cache. A gate may write over the slot of
     /// an operand that dies there. The constants keep their slots.
-    fn compile(b: Builder, dmax: usize) -> (Tape, Vec<bool>) {
+    fn compile(b: Builder) -> Tape {
         let gates = fuse(b.gates, b.wires as usize);
         let order = schedule(&gates, b.wires as usize);
         let gates = || order.iter().map(|&i| gates[i as usize]);
@@ -316,54 +504,11 @@ impl Tape {
                 _ => runs.push((g.kind, 1)),
             }
         }
-        let tape = Tape { ops, runs, slots: slots as usize, dmax, n_bits: b.w.len(), n_constraints: b.n_constraints, failed: b.failed };
-        (tape, b.w)
-    }
-
-    /// The prover's side of the constraint check, from the committed bits `w` and their VOLE tags `v`: every
-    /// wire is a polynomial in `X` whose top coefficient is its value, and the constraint sum is
-    /// `P(X) = sum_k r_k c_k(X) X^(dmax - deg c_k)`. Returns the `dmax` coefficients of `P` below the top one.
-    ///
-    /// `P` is evaluated at `dmax + 1` points, a few per thread, and interpolated. At each point `x`, a wire of
-    /// degree `d` holds its polynomial at `x` divided by `x^d`: then XOR is an addition and AND one
-    /// multiplication whatever the degrees, an input `v + w X` is `v / x + w`, and `P(x)` is `x^dmax` times
-    /// the sum of the `r_k c_k(x) / x^(deg c_k)`.
-    pub fn prove(&self, w: &[bool], v: &[u128], r: &[F]) -> Vec<F> {
-        let n = self.dmax + 1;
-        let t = interpolation(self.dmax);
-        let per = n.div_ceil(rayon::current_num_threads()).min(4);
-        let points: Vec<usize> = (0..n).collect();
-        let sums: Vec<F> = points
-            .par_chunks(per)
-            .flat_map_iter(|c| match c.len() {
-                1 => self.sums::<1>(|j| w[j], v, std::array::from_fn(|i| t.inv[c[i]]), r).to_vec(),
-                2 => self.sums::<2>(|j| w[j], v, std::array::from_fn(|i| t.inv[c[i]]), r).to_vec(),
-                3 => self.sums::<3>(|j| w[j], v, std::array::from_fn(|i| t.inv[c[i]]), r).to_vec(),
-                _ => self.sums::<4>(|j| w[j], v, std::array::from_fn(|i| t.inv[c[i]]), r).to_vec(),
-            })
-            .collect();
-        t.m.iter().map(|row| row.iter().zip(&sums).fold(F::ZERO, |a, (&m, &s)| a + m * s)).collect()
-    }
-
-    /// The verifier's side: wires are polynomials as for the prover, with the VOLE keys `q` of the committed
-    /// bits for tags and the witness correction `d` for bits, and the verifier needs `P(Delta)`; `None` if a
-    /// constraint between constants fails. `delta_pow` holds the powers of `Delta`.
-    pub fn verify(&self, q: &[u128], d: &[u64], delta_pow: &[F; DMAX + 1], r: &[F]) -> Option<F> {
-        if self.failed {
-            return None;
-        }
-        let bit = |j: usize| (d[j / 64] >> (j % 64)) & 1 == 1;
-        let delta = delta_pow[1];
-        if delta == F::ZERO {
-            // No point to divide by: P(0) is the constant coefficient.
-            let w: Vec<bool> = (0..self.n_bits).map(bit).collect();
-            return Some(self.prove(&w, q, r)[0]);
-        }
-        Some(self.sums::<1>(bit, q, [delta.inv()], r)[0] * delta_pow[self.dmax])
+        Tape { ops, runs, slots: slots as usize }
     }
 
     /// At each of `L` points `x`, given `inv = 1 / x`, the sum of the `r_k c_k(x) / x^(deg c_k)` (see
-    /// [`Tape::prove`]), with the hardware multiplier where there is one.
+    /// [`Circuit::prove`]), with the hardware multiplier where there is one.
     fn sums<const L: usize>(&self, bit: impl Fn(usize) -> bool, tags: &[u128], inv: [F; L], r: &[F]) -> [F; L] {
         #[cfg(target_arch = "x86_64")]
         {
@@ -580,7 +725,7 @@ fn schedule(gates: &[Gate], wires: usize) -> Vec<u32> {
 struct Interpolation {
     /// `1 / x` for the points `x`, which are the field elements 1 to `dmax + 1`.
     inv: Vec<F>,
-    /// Row `m` gives coefficient `m` of `P` from the sums at the points (see [`Tape::prove`]).
+    /// Row `m` gives coefficient `m` of `P` from the sums at the points (see [`Circuit::prove`]).
     m: Vec<Vec<F>>,
 }
 
@@ -628,38 +773,64 @@ mod tests {
         }
     }
 
+    /// The circuit of [`Compress`] at the budget `dmax`, run directly or from its tape.
+    fn circuit(dmax: usize, tape: bool) -> Circuit {
+        let (c, _, _) = Circuit::count(&Compress, dmax, None);
+        if tape {
+            assert!(c.tape.set(Tape::build(&Compress, dmax, None).0).is_ok());
+        }
+        c
+    }
+
+    /// The prover's coefficients on committed bits that break constraints, and the verifier's sums at Delta = 0
+    /// and two other values, with the powers of those.
+    fn passes(c: &Circuit) -> (Vec<F>, [(F, [F; DMAX + 1]); 3]) {
+        let e = |i: usize| (i as u128 + 1).wrapping_mul(0x9e3779b97f4a7c15f39cc0605cedc835);
+        let n = c.n_bits;
+        let (w, v, u): (Vec<bool>, Vec<u128>, Vec<bool>) = (0..n).map(|j| (j % 3 == 1, e(j), e(j + n) >> 127 == 1)).collect();
+        let r: Vec<F> = (0..c.n_constraints).map(|k| F(e(k + 2 * n))).collect();
+        let mut d = vec![0u64; n.div_ceil(64)];
+        for j in 0..n {
+            d[j / 64] |= ((w[j] ^ u[j]) as u64) << (j % 64);
+        }
+        // The verifier's keys q = v + u Delta.
+        let verify = |delta: F| {
+            let q: Vec<u128> = (0..n).map(|j| if u[j] { (F(v[j]) + delta).0 } else { v[j] }).collect();
+            let mut dp = [F::ONE; DMAX + 1];
+            for i in 1..=DMAX {
+                dp[i] = dp[i - 1] * delta;
+            }
+            (c.verify(&Compress, &q, &d, &dp, &r).unwrap(), dp)
+        };
+        let deltas = [F::ZERO, F(0x0123456789abcdef_fedcba9876543210), F(0xfedcba9876543210_0123456789abcdef)];
+        (c.prove(&Compress, &w, &v, &r), deltas.map(verify))
+    }
+
     /// The verifier's sum is the prover's polynomial at Delta, up to its top coefficient, which is the same at
-    /// every Delta (the committed bits satisfy no constraint in particular), and Delta = 0 gives the constant one.
+    /// every Delta (the committed bits satisfy no constraint in particular), and Delta = 0 gives the constant
+    /// one; directly and from the tape.
     #[test]
     fn prover_and_verifier_agree() {
-        let e = |i: usize| (i as u128 + 1).wrapping_mul(0x9e3779b97f4a7c15f39cc0605cedc835);
         for dmax in 2..=DMAX {
-            let tape = Tape::get(&Compress, dmax);
-            let n = tape.n_bits;
-            let (w, v, u): (Vec<bool>, Vec<u128>, Vec<bool>) = (0..n).map(|j| (j % 3 == 1, e(j), e(j + n) >> 127 == 1)).collect();
-            let r: Vec<F> = (0..tape.n_constraints).map(|k| F(e(k + 2 * n))).collect();
-            let c = tape.prove(&w, &v, &r);
-            assert_eq!(c.len(), dmax);
-            let mut d = vec![0u64; n.div_ceil(64)];
-            for j in 0..n {
-                d[j / 64] |= ((w[j] ^ u[j]) as u64) << (j % 64);
+            for tape in [false, true] {
+                let (c, sums) = passes(&circuit(dmax, tape));
+                assert_eq!(c.len(), dmax);
+                // P(Delta) minus the coefficients below the top.
+                let [t0, t1, t2] = sums.map(|(s, dp)| (s + c.iter().zip(dp).fold(F::ZERO, |s, (&c, p)| s + c * p), dp[dmax]));
+                assert_eq!(t0.0, F::ZERO, "budget {dmax}");
+                assert_ne!(t1.0, F::ZERO);
+                assert_eq!(t1.0 * t2.1, t2.0 * t1.1, "budget {dmax}");
             }
-            // The verifier's keys q = v + u Delta, and P(Delta) minus the coefficients below the top.
-            let top = |delta: F| {
-                let q: Vec<u128> = (0..n).map(|j| if u[j] { (F(v[j]) + delta).0 } else { v[j] }).collect();
-                let mut dp = [F::ONE; DMAX + 1];
-                for i in 1..=DMAX {
-                    dp[i] = dp[i - 1] * delta;
-                }
-                let low = c.iter().zip(dp).fold(F::ZERO, |s, (&c, p)| s + c * p);
-                (tape.verify(&q, &d, &dp, &r).unwrap() + low, dp[dmax])
-            };
-            let (t0, _) = top(F::ZERO);
-            assert_eq!(t0, F::ZERO, "budget {dmax}");
-            let (t1, p1) = top(F(0x0123456789abcdef_fedcba9876543210));
-            let (t2, p2) = top(F(0xfedcba9876543210_0123456789abcdef));
-            assert_ne!(t1, F::ZERO);
-            assert_eq!(t1 * p2, t2 * p1, "budget {dmax}");
+        }
+    }
+
+    /// The direct passes give the same field elements as those of the tape.
+    #[test]
+    fn direct_matches_tape() {
+        for dmax in [6, 10, 24] {
+            let (direct, taped) = (passes(&circuit(dmax, false)), passes(&circuit(dmax, true)));
+            assert_eq!(direct.0, taped.0, "budget {dmax}");
+            assert_eq!(direct.1.map(|s| s.0), taped.1.map(|s| s.0), "budget {dmax}");
         }
     }
 }

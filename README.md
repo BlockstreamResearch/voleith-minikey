@@ -56,7 +56,7 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 |---|---|
 | `crates/voleith/src/lib.rs` | `Params`, the row layout, `prove` and `verify`, generic over a relation |
 | `crates/voleith/src/relation.rs` | The `Relation` trait: public inputs, witness and circuit |
-| `crates/voleith/src/backends.rs` | The circuit recorded once as a tape of gates in runs of one kind, then run by the prover (at `dmax + 1` points, interpolated) and the verifier (at `Delta`) |
+| `crates/voleith/src/backends.rs` | The circuit run by the prover (at `dmax + 1` points, interpolated) and the verifier (at `Delta`): directly through the gadgets, or for a small circuit that runs again and again from a tape of gates in runs of one kind |
 | `crates/voleith/src/vole.rs` | The GGM tree and vector commitment, leaf expansion with AES, the streamed VOLE conversion |
 | `crates/voleith/src/crt.rs` | FAEST v3's CRT tables: the moduli, the lift of `Delta` and the 312 gates of the masks |
 | `crates/voleith/src/vole_check.rs` | The VOLE consistency hashes of FAEST v2 and v3 |
@@ -124,7 +124,7 @@ With `dmax = 10` (`Params { dmax: 10, ..p }`) the circuit commits 5 561 bits and
 
 Prove times at `tau <= 6` vary from run to run, because the number of grinding hashes does: `tau = 5` grinds about 2^25 of them, and takes about half a second in all. 24 bits is the most `Params` allows, so below `tau = 5` the vectors grow fast: `tau = 4` expands 2^28 leaves.
 
-Memory does not grow with the vectors. The tree is walked depth-first, in up to 1024 subtrees in parallel; each thread keeps a path of seeds, a batch of 2048 leaf seeds and eight partial sums of the vector it is expanding, and the leaf commitments are hashed as they come. About 4 MiB of every figure is the idle process with its thread pool; with one thread (`RAYON_NUM_THREADS=1`) every setting stays near 5 MiB. The circuit itself is kept as a tape of 20 bytes a gate: a few MiB for the hashes, but 0.6 GiB for the relation on a private key (31M gates), whose compilation peaks at about 1.8 GiB.
+Memory does not grow with the vectors. The tree is walked depth-first, in up to 1024 subtrees in parallel; each thread keeps a path of seeds, a batch of 2048 leaf seeds and eight partial sums of the vector it is expanding, and the leaf commitments are hashed as they come. About 4 MiB of every figure is the idle process with its thread pool; with one thread (`RAYON_NUM_THREADS=1`) every setting stays near 5 MiB. The prover's and the verifier's passes run the gadgets directly, a few field elements a wire. A circuit of at most 2^19 gates (the hashes) that runs a third time in one process is then recorded as a tape of 20 bytes a gate, a few MiB, whose passes are 2-3x as fast; the BIP32 hops and the relation on a private key (46M gates, which would take 1.8 GiB to record) always run directly, the latter within about 50 MiB.
 
 AES runs on the CPU's AES instructions (ARMv8 or AES-NI), which `aes` 0.9 picks at run time. Leaf expansion is most of the work at low `tau`, so this matters most there.
 
