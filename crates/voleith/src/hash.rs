@@ -88,6 +88,16 @@ pub(crate) fn leaf_input(iv: &Iv, tree: usize, leaf: usize, seed: &Seed) -> [u8;
     buf
 }
 
+/// The input of FAEST v3's H5 for gate `e` and label `label`: what [`soft::mask_hashes`] hashes.
+fn h5_input(iv: &Iv, e: u32, label: u128) -> [u8; 38] {
+    let mut buf = [0u8; 38];
+    buf[..2].copy_from_slice(b"h5");
+    buf[2..18].copy_from_slice(iv);
+    buf[18..22].copy_from_slice(&e.to_le_bytes());
+    buf[22..].copy_from_slice(&label.to_le_bytes());
+    buf
+}
+
 // No closures in the code that runs for each backend: they would not be compiled for its CPU features.
 
 /// [`leaf_coms`] with backend `b`.
@@ -139,6 +149,34 @@ fn delta_challenges_with<B: Lanes>(b: B, key: &[u8; 32], ctr: u32, out: &mut [u1
                 *o |= (h[k * B::LANES + l] as u128) << (32 * k);
             }
         }
+    }
+}
+
+/// [`mask_hashes`] with backend `b`.
+#[inline(always)]
+fn mask_hashes_with<B: Lanes>(b: B, iv: &Iv, gates: &[(u32, u128)], out: &mut [u32]) {
+    let mut pad = [0u8; 64];
+    pad[..38].copy_from_slice(&h5_input(iv, 0, 0));
+    let fixed: [u32; 16] = words(&pad);
+    let mut m = [b.splat(0); 16];
+    for i in 0..16 {
+        m[i] = b.splat(fixed[i]);
+    }
+    // Words 4 to 9 differ between gates, lane by lane.
+    let (mut var, mut h) = ([[0u32; MAX_LANES]; 6], [0u32; 8 * MAX_LANES]);
+    for (gates, out) in gates.chunks(B::LANES).zip(out.chunks_mut(B::LANES)) {
+        for (l, &(e, label)) in gates.iter().enumerate() {
+            pad[..38].copy_from_slice(&h5_input(iv, e, label));
+            let w: [u32; 10] = words(&pad);
+            for k in 0..6 {
+                var[k][l] = w[4 + k];
+            }
+        }
+        for k in 0..6 {
+            m[4 + k] = b.load(&var[k]);
+        }
+        compress(b, &IV, m, 38, ONE_BLOCK, &mut h);
+        out.copy_from_slice(&h[..out.len()]);
     }
 }
 
@@ -320,7 +358,13 @@ mod arm {
 
 /// The `blake3` crate, one input at a time, for other CPUs.
 mod soft {
-    use super::{leaf_input, Com, Iv, Seed};
+    use super::{h5_input, leaf_input, Com, Iv, Seed};
+
+    pub fn mask_hashes(iv: &Iv, gates: &[(u32, u128)], out: &mut [u32]) {
+        for (&(e, label), o) in gates.iter().zip(out) {
+            *o = u32::from_le_bytes(blake3::hash(&h5_input(iv, e, label)).as_bytes()[..4].try_into().unwrap());
+        }
+    }
 
     pub fn leaf_coms(iv: &Iv, leaves: &[(usize, usize, Seed)], out: &mut [Com]) {
         for (&(tree, leaf, seed), o) in leaves.iter().zip(out) {
@@ -380,6 +424,11 @@ dispatch! {
     fn delta_challenges(key: &[u8; 32], ctr: u32, out: &mut [u128]) via delta_challenges_with, soft::delta_challenges
 }
 
+dispatch! {
+    /// FAEST v3's H5: `out[n]` hashes the label of gate `gates[n] = (e, label)`; bit `m` serves mask `m`.
+    fn mask_hashes(iv: &Iv, gates: &[(u32, u128)], out: &mut [u32]) via mask_hashes_with, soft::mask_hashes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +445,11 @@ mod tests {
         let (mut got, mut want) = (vec![0u128; 37], vec![0u128; 37]);
         delta_challenges_with(b, &key, ctr, &mut got);
         soft::delta_challenges(&key, ctr, &mut want);
+        assert_eq!(got, want);
+        let gates: Vec<(u32, u128)> = (0..37).map(|n| (n * 9, (n as u128).wrapping_mul(0x9E3779B97F4A7C15_F39CC0605CEDC835))).collect();
+        let (mut got, mut want) = (vec![0u32; 37], vec![0u32; 37]);
+        mask_hashes_with(b, &iv, &gates, &mut got);
+        soft::mask_hashes(&iv, &gates, &mut want);
         assert_eq!(got, want);
     }
 

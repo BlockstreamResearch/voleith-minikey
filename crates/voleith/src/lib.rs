@@ -214,16 +214,6 @@ fn mask_elem(rows: &[u128], at: usize) -> F {
     acc
 }
 
-/// FAEST v3's H5: hashes the label of gate `e`; bit `m` serves mask `m`.
-fn h5(iv: &Iv, e: usize, label: u128) -> u32 {
-    let mut h = blake3::Hasher::new();
-    h.update(b"h5");
-    h.update(iv);
-    h.update(&(e as u32).to_le_bytes());
-    h.update(&label.to_le_bytes());
-    u32::from_le_bytes(h.finalize().as_bytes()[..4].try_into().unwrap())
-}
-
 /// The free-XOR label columns: rows `lab..lab + 128` of each `Delta'` column.
 fn label_cols(cols: &[Vec<u64>], lay: &Layout, n: usize) -> Vec<u128> {
     cols[..n].iter().map(|c| chunks(c, lay.lab, lay.lab + 128)[0]).collect()
@@ -343,14 +333,12 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
                 })
                 .collect();
             // AND gates: each label pair hashes to one share and one correction bit per mask.
-            let a = label_cols(&cols, &lay, c.n_delta);
             let lab_u = chunks(&u, lay.lab, lay.lab + 128)[0];
-            let h: Vec<(u32, u32)> = (0..c.nmult())
-                .map(|e| {
-                    let l0 = c.label(e, &a);
-                    (h5(&iv, e, l0), h5(&iv, e, l0 ^ lab_u))
-                })
-                .collect();
+            let gates: Vec<(u32, u128)> =
+                c.labels(&label_cols(&cols, &lay, c.n_delta)).into_iter().enumerate().flat_map(|(e, l)| [(e as u32, l), (e as u32, l ^ lab_u)]).collect();
+            let mut h = vec![0u32; gates.len()];
+            hash::mask_hashes(&iv, &gates, &mut h);
+            let h: Vec<(u32, u32)> = h.chunks(2).map(|h| (h[0], h[1])).collect();
             let words = c.nmult().div_ceil(64);
             let (mut vbar, mut cm) = (vec![], vec![]);
             for (m, &um) in ubar.iter().enumerate() {
@@ -522,8 +510,10 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
             if pf.cmult.iter().any(|r| r.len() != c.nmult().div_ceil(64)) {
                 return false;
             }
-            let a = label_cols(&cols, &lay, c.n_delta);
-            let h: Vec<(u32, bool)> = (0..c.nmult()).map(|e| (h5(&iv, e, c.label(e, &a)), c.right(e, delta))).collect();
+            let gates: Vec<(u32, u128)> = c.labels(&label_cols(&cols, &lay, c.n_delta)).into_iter().enumerate().map(|(e, l)| (e as u32, l)).collect();
+            let mut he = vec![0u32; gates.len()];
+            hash::mask_hashes(&iv, &gates, &mut he);
+            let h: Vec<(u32, bool)> = he.into_iter().enumerate().map(|(e, he)| (he, c.right(e, delta))).collect();
             (0..nm + 4)
                 .map(|m| {
                     let mut gq = vec![0u64; c.nmult().div_ceil(64)];

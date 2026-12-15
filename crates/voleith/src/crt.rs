@@ -143,9 +143,20 @@ impl Crt {
         out
     }
 
-    /// Free-XOR label of gate `e`: the sum of the label columns its right form selects.
-    pub fn label(&self, e: usize, cols: &[u128]) -> u128 {
-        cols.iter().enumerate().filter(|(j, _)| (self.g[e] >> j) & 1 == 1).fold(0, |a, (_, c)| a ^ c)
+    /// Free-XOR labels of the gates: for gate `e`, the sum of the label columns `cols` (one per `Delta'` bit) that
+    /// its right form selects. The sums of each byte's worth of columns are tabulated first.
+    pub fn labels(&self, cols: &[u128]) -> Vec<u128> {
+        let tabs: Vec<[u128; 256]> = cols
+            .chunks(8)
+            .map(|c| {
+                let mut t = [0u128; 256];
+                for x in 1..1 << c.len() {
+                    t[x] = t[x & (x - 1)] ^ c[x.trailing_zeros() as usize];
+                }
+                t
+            })
+            .collect();
+        self.g.iter().map(|&g| tabs.iter().enumerate().fold(0, |a, (i, t)| a ^ t[(g >> (8 * i)) as usize & 0xff])).collect()
     }
 
     /// `f_e(u)`, the left input of gate `e`.
