@@ -49,17 +49,13 @@ enum Kind {
 const ONE: u32 = 0;
 const ZERO: u32 = 1;
 
-/// One gate as recorded, on wire indices.
+/// One gate as recorded, on wire indices: the wires it reads (see [`Gate::reads`]), and in the other entries of
+/// `ins` the indices of the committed bit and coefficient, as on the tape (see [`Op`]).
 #[derive(Clone, Copy)]
 struct Gate {
     kind: Kind,
-    /// `a`, `b`, `c` and `d`.
     ins: [u32; 4],
     out: u32,
-    /// The index of the committed bit of an input or a commitment.
-    bit: u32,
-    /// The index of the coefficient of a constraint.
-    coeff: u32,
 }
 
 impl Gate {
@@ -125,11 +121,17 @@ impl Builder {
     }
 
     /// Records a gate on the wires `ins` whose wire has degree `d` and value `v`.
-    fn push(&mut self, kind: Kind, ins: [u32; 4], d: u8, v: bool) -> Wire {
+    fn push(&mut self, kind: Kind, mut ins: [u32; 4], d: u8, v: bool) -> Wire {
         let id = self.wires;
         // Inputs and commitments come after their bit, constraints after their coefficient; other gates have neither.
         let (bit, coeff) = ((self.w.len() as u32).wrapping_sub(1), (self.n_constraints as u32).wrapping_sub(1));
-        self.gates.push(Gate { kind, ins, out: id, bit, coeff });
+        match kind {
+            Kind::Input => ins[0] = bit,
+            Kind::Commit => (ins[1], ins[2]) = (coeff, bit),
+            Kind::Assert => ins[1] = coeff,
+            _ => {}
+        }
+        self.gates.push(Gate { kind, ins, out: id });
         if kind != Kind::Assert {
             assert!(id < 1 << 26, "too many wires");
             self.wires += 1;
@@ -224,7 +226,10 @@ pub struct Tape {
 /// Recently used tapes, by relation type, public inputs and degree budget.
 type Key = (&'static str, Vec<u8>, usize);
 static CACHE: Mutex<Vec<(Key, Arc<Tape>)>> = Mutex::new(Vec::new());
+/// Most tapes cached, and most gates in all of them unless the latest alone has more: a gate takes 20 bytes,
+/// and the relation on a private key has 31M of them.
 const CACHED: usize = 4;
+const CACHED_GATES: usize = 1 << 23;
 
 impl Tape {
     /// The tape of `rel` at the budget `dmax`, from the cache or built.
@@ -251,7 +256,9 @@ impl Tape {
         let tape = Arc::new(tape);
         let mut cache = CACHE.lock().unwrap();
         cache.insert(0, (key, tape.clone()));
-        cache.truncate(CACHED);
+        let mut gates = tape.ops.len();
+        let keep = 1 + cache[1..].iter().take_while(|(_, t)| { gates += t.ops.len(); gates <= CACHED_GATES }).count();
+        cache.truncate(keep.min(CACHED));
         (tape, witness.map(|_| (w, ok)))
     }
 
@@ -269,10 +276,12 @@ impl Tape {
     /// wires that are no longer needed so that the arena stays in the cache. A gate may write over the slot of
     /// an operand that dies there. The constants keep their slots.
     fn compile(b: Builder, dmax: usize) -> (Tape, Vec<bool>) {
-        let gates = schedule(&fuse(b.gates, b.wires as usize), b.wires as usize);
+        let gates = fuse(b.gates, b.wires as usize);
+        let order = schedule(&gates, b.wires as usize);
+        let gates = || order.iter().map(|&i| gates[i as usize]);
         const NEVER: u32 = u32::MAX;
         let mut last = vec![NEVER; b.wires as usize];
-        for (i, g) in gates.iter().enumerate() {
+        for (i, g) in gates().enumerate() {
             for &x in g.reads() {
                 last[x as usize] = i as u32;
             }
@@ -281,9 +290,9 @@ impl Tape {
         last[ZERO as usize] = NEVER - 1;
         let mut slot: Vec<u32> = (0..b.wires).collect();
         let (mut free, mut slots) = (Vec::new(), ZERO + 1);
-        let (mut ops, mut runs): (Vec<Op>, Vec<(Kind, u32)>) = (Vec::with_capacity(gates.len()), vec![]);
-        for (i, g) in gates.iter().enumerate() {
-            let mut ins = [ZERO; 4];
+        let (mut ops, mut runs): (Vec<Op>, Vec<(Kind, u32)>) = (Vec::with_capacity(order.len()), vec![]);
+        for (i, g) in gates().enumerate() {
+            let mut ins = g.ins;
             for (k, &x) in g.reads().iter().enumerate() {
                 ins[k] = slot[x as usize];
                 if last[x as usize] == i as u32 && !g.ins[..k].contains(&x) {
@@ -300,12 +309,6 @@ impl Tape {
                 if last[g.out as usize] == NEVER {
                     free.push(out);
                 }
-            }
-            match g.kind {
-                Kind::Input => ins[0] = g.bit,
-                Kind::Commit => (ins[1], ins[2]) = (g.coeff, g.bit),
-                Kind::Assert => ins[1] = g.coeff,
-                _ => {}
             }
             ops.push(Op { ins, out });
             match runs.last_mut() {
@@ -501,13 +504,21 @@ fn fuse(mut gates: Vec<Gate>, wires: usize) -> Vec<Gate> {
     }
     let mut keep = merged.iter().map(|&m| !m);
     gates.retain(|_| keep.next().unwrap());
+    gates.shrink_to_fit();
     gates
 }
 
+/// Recorded gates per window of [`schedule`]: the hashes then have 2-7% more runs than on the whole circuit.
+const WINDOW: usize = 1 << 14;
+
 /// Reorders the gates so that gates of one kind come in long runs, which the passes run without a branch per
 /// gate. Of the gates whose operands are ready, one of the current kind goes first, the earliest recorded;
-/// when there is none, the earliest of any kind.
-fn schedule(gates: &[Gate], wires: usize) -> Vec<Gate> {
+/// when there is none, the earliest of any kind. Gives the gates by index, in their new order.
+///
+/// Gates move only within windows of [`WINDOW`] recorded gates, so that wires live about as long as in the
+/// recorded order: on the whole circuit at once, a run of one kind takes ready gates from anywhere in a large
+/// circuit and keeps millions of wires live (16.6M slots on the private key at degree 24, against 31K).
+fn schedule(gates: &[Gate], wires: usize) -> Vec<u32> {
     // The gate that makes each wire, and the gates that read it.
     let mut maker = vec![u32::MAX; wires];
     for (i, g) in gates.iter().enumerate() {
@@ -540,22 +551,25 @@ fn schedule(gates: &[Gate], wires: usize) -> Vec<Gate> {
         }
     }
     let mut ready: [BinaryHeap<Reverse<u32>>; 6] = Default::default();
-    for (i, g) in gates.iter().enumerate() {
-        if waits[i] == 0 {
-            ready[g.kind as usize].push(Reverse(i as u32));
-        }
-    }
     let (mut out, mut cur) = (Vec::with_capacity(gates.len()), 0);
-    while out.len() < gates.len() {
-        if ready[cur].is_empty() {
-            cur = (0..6).filter(|&c| !ready[c].is_empty()).min_by_key(|&c| ready[c].peek().unwrap().0).unwrap();
+    for s in (0..gates.len()).step_by(WINDOW) {
+        let e = (s + WINDOW).min(gates.len());
+        for i in s..e {
+            if waits[i] == 0 {
+                ready[gates[i].kind as usize].push(Reverse(i as u32));
+            }
         }
-        let Reverse(i) = ready[cur].pop().unwrap();
-        out.push(gates[i as usize]);
-        for &u in &readers[start[i as usize] as usize..start[i as usize + 1] as usize] {
-            waits[u as usize] -= 1;
-            if waits[u as usize] == 0 {
-                ready[gates[u as usize].kind as usize].push(Reverse(u));
+        while out.len() < e {
+            if ready[cur].is_empty() {
+                cur = (0..6).filter(|&c| !ready[c].is_empty()).min_by_key(|&c| ready[c].peek().unwrap().0).unwrap();
+            }
+            let Reverse(i) = ready[cur].pop().unwrap();
+            out.push(i);
+            for &u in &readers[start[i as usize] as usize..start[i as usize + 1] as usize] {
+                waits[u as usize] -= 1;
+                if waits[u as usize] == 0 && (u as usize) < e {
+                    ready[gates[u as usize].kind as usize].push(Reverse(u));
+                }
             }
         }
     }

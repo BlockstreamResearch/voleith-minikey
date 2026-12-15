@@ -239,6 +239,10 @@ pub struct Bavc {
     tau1: usize,
     /// Total number of leaves.
     l: usize,
+    /// [`Bavc::sums`] expands each subtree of [`Bavc::top`] in pieces of `2^piece` to `2^(piece + 1)` leaves, so
+    /// that its memory stays bounded however large the subtrees (2^17 leaves at tau 4). Pieces of 2^13 leaves
+    /// take about 1 MiB each; much smaller ones are slower.
+    piece: usize,
 }
 
 impl Bavc {
@@ -246,7 +250,7 @@ impl Bavc {
     pub fn new(tau: usize, bits: usize) -> Bavc {
         let (k, tau1) = (bits / tau + 1, bits % tau);
         let l = (tau1 << k) + ((tau - tau1) << (k - 1));
-        Bavc { tau, k, tau1, l }
+        Bavc { tau, k, tau1, l, piece: 13 }
     }
 
     /// Number of vectors.
@@ -289,6 +293,11 @@ impl Bavc {
     /// The level whose subtrees are hashed separately: about 1024 leaves each, at most 1024 subtrees.
     fn split_level(&self) -> usize {
         (self.l.ilog2() as usize).saturating_sub(10).min(10)
+    }
+
+    /// The level of the roots of the pieces of [`Bavc::sums`]: at or below the split level and above every leaf.
+    fn piece_level(&self) -> usize {
+        (self.l.ilog2() as usize).saturating_sub(self.piece).max(self.split_level())
     }
 
     /// The nodes below `start` down to the first ones with index `until` or more, left to right, into `out`.
@@ -368,37 +377,46 @@ impl Bavc {
             }
             stream.finish(&out[i]);
         };
+        // The leaves below one node of the tree: their commitments go to `hasher`, their expansions to the sums.
+        let piece = |node: Node, hasher: &mut blake3::Hasher, nodes: &mut Vec<Node>| {
+            self.descend(node, self.l - 1, iv, open, nodes);
+            let (mut known, mut hidden) = (Vec::with_capacity(nodes.len()), vec![]);
+            let mut by_vec = vec![(vec![], vec![]); self.tau];
+            let mut prev = (usize::MAX, (0, 0));
+            for (n, &(a, seed)) in nodes.iter().enumerate() {
+                let (i, j) = if a == prev.0.wrapping_add(1) { self.next_leaf(prev.1) } else { self.leaf_at(a) };
+                prev = (a, (i, j));
+                match seed {
+                    Some(s) => {
+                        known.push((i, j, s));
+                        by_vec[i].0.push(j as u32);
+                        by_vec[i].1.push(s);
+                    }
+                    None => hidden.push((n, i)),
+                }
+            }
+            // The vectors in parallel, and with the hash: enough pieces of work even when `top` has few subtrees.
+            let hash = || {
+                let mut coms = vec![Com::default(); known.len()];
+                hash::leaf_coms(iv, &known, &mut coms);
+                for (n, i) in hidden {
+                    coms.insert(n, hidden_coms[i]);
+                }
+                hasher.update(coms.as_flattened());
+            };
+            let init = || (Stream::new(), vec![0u64; GROUP * nw]);
+            rayon::join(hash, || by_vec.par_iter().enumerate().for_each_init(init, sum));
+        };
+        let below = (1 << self.piece_level()) - 1;
         let hashes: Vec<Com> = top
             .par_iter()
             .map(|&node| {
-                let mut nodes = Vec::new();
-                self.descend(node, self.l - 1, iv, open, &mut nodes);
-                let (mut known, mut hidden) = (Vec::with_capacity(nodes.len()), vec![]);
-                let mut by_vec = vec![(vec![], vec![]); self.tau];
-                let mut prev = (usize::MAX, (0, 0));
-                for (n, &(a, seed)) in nodes.iter().enumerate() {
-                    let (i, j) = if a == prev.0.wrapping_add(1) { self.next_leaf(prev.1) } else { self.leaf_at(a) };
-                    prev = (a, (i, j));
-                    match seed {
-                        Some(s) => {
-                            known.push((i, j, s));
-                            by_vec[i].0.push(j as u32);
-                            by_vec[i].1.push(s);
-                        }
-                        None => hidden.push((n, i)),
-                    }
+                let (mut pieces, mut nodes, mut hasher) = (vec![], vec![], blake3::Hasher::new());
+                self.descend(node, below, iv, open, &mut pieces);
+                for &p in &pieces {
+                    piece(p, &mut hasher, &mut nodes);
                 }
-                // The vectors in parallel, and with the hash: enough pieces of work even when `top` has few subtrees.
-                let hash = || {
-                    let mut coms = vec![Com::default(); known.len()];
-                    hash::leaf_coms(iv, &known, &mut coms);
-                    for (n, i) in hidden {
-                        coms.insert(n, hidden_coms[i]);
-                    }
-                    *blake3::hash(coms.as_flattened()).as_bytes()
-                };
-                let init = || (Stream::new(), vec![0u64; GROUP * nw]);
-                rayon::join(hash, || by_vec.par_iter().enumerate().for_each_init(init, sum)).0
+                *hasher.finalize().as_bytes()
             })
             .collect();
         (*blake3::hash(hashes.as_flattened()).as_bytes(), out.into_iter().map(|m| m.into_inner().unwrap()).collect())
@@ -554,12 +572,36 @@ mod tests {
             .collect()
     }
 
+    /// The hash of the leaf commitments by its definition: the hash of one hash per subtree at the split level,
+    /// over the commitments of its leaves from left to right.
+    fn com_hash(b: &Bavc, root: &Seed, iv: &Iv) -> Com {
+        fn coms(b: &Bavc, root: &Seed, iv: &Iv, a: usize, out: &mut Vec<u8>) {
+            if a < b.l - 1 {
+                coms(b, root, iv, 2 * a + 1, out);
+                coms(b, root, iv, 2 * a + 2, out);
+            } else {
+                let (i, j) = b.leaf_at(a);
+                out.extend(leaf_com(iv, i, j, &b.node_seed(root, iv, a)));
+            }
+        }
+        let s = b.split_level();
+        let mut hashes = vec![];
+        for a in (1 << s) - 1..(2 << s) - 1 {
+            let mut c = vec![];
+            coms(b, root, iv, a, &mut c);
+            hashes.extend(blake3::hash(&c).as_bytes());
+        }
+        *blake3::hash(&hashes).as_bytes()
+    }
+
     /// The streamed sums match their definition, for the prover and, with hidden leaves, for the verifier;
     /// both get the same hash of the leaf commitments.
     #[test]
     fn bavc_roundtrip() {
-        for (tau, bits) in [(16, 120), (22, 120), (11, 116), (6, 20), (5, 17), (4, 44), (7, 7), (3, 37)] {
-            let b = Bavc::new(tau, bits);
+        // Also with subtrees expanded in pieces of a few leaves.
+        for (tau, bits, piece) in [(16, 120, 13), (22, 120, 2), (11, 116, 13), (6, 20, 13), (5, 17, 2), (4, 44, 13), (4, 44, 3), (7, 7, 1), (3, 37, 2)] {
+            let b = Bavc { piece, ..Bavc::new(tau, bits) };
+            assert_eq!(b.piece_level() > b.split_level(), piece < 10);
             assert_eq!((0..tau).map(|i| b.depth(i)).sum::<usize>(), bits);
             // Every leaf position is used exactly once.
             let mut seen = vec![false; 2 * b.l - 1];
@@ -581,6 +623,7 @@ mod tests {
                 acc
             };
             let (h_com, sums) = b.sums(&b.top(Some(root), &iv, None), &iv, nw, None, &[]);
+            assert_eq!(h_com, com_hash(&b, &root, &iv));
             for (i, s) in sums.iter().enumerate() {
                 assert_eq!(s.u, sum(i, &|_| true));
                 for (bit, col) in s.cols.iter().enumerate() {

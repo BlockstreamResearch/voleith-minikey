@@ -124,7 +124,7 @@ With `dmax = 10` (`Params { dmax: 10, ..p }`) the circuit commits 5 561 bits and
 
 Prove times at `tau <= 6` vary from run to run, because the number of grinding hashes does: `tau = 5` grinds about 2^25 of them, and takes about half a second in all. 24 bits is the most `Params` allows, so below `tau = 5` the vectors grow fast: `tau = 4` expands 2^28 leaves.
 
-Memory does not grow with the vectors. The tree is walked depth-first, in up to 1024 subtrees in parallel; each thread keeps a path of seeds, a batch of 2048 leaf seeds and eight partial sums of the vector it is expanding, and the leaf commitments are hashed as they come. About 4 MiB of every figure is the idle process with its thread pool; with one thread (`RAYON_NUM_THREADS=1`) every setting stays near 5 MiB.
+Memory does not grow with the vectors. The tree is walked depth-first, in up to 1024 subtrees in parallel; each thread keeps a path of seeds, a batch of 2048 leaf seeds and eight partial sums of the vector it is expanding, and the leaf commitments are hashed as they come. About 4 MiB of every figure is the idle process with its thread pool; with one thread (`RAYON_NUM_THREADS=1`) every setting stays near 5 MiB. The circuit itself is kept as a tape of 20 bytes a gate: a few MiB for the hashes, but 0.6 GiB for the relation on a private key (31M gates), whose compilation peaks at about 1.8 GiB.
 
 AES runs on the CPU's AES instructions (ARMv8 or AES-NI), which `aes` 0.9 picks at run time. Leaf expansion is most of the work at low `tau`, so this matters most there.
 
