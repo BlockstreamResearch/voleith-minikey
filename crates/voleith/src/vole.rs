@@ -495,48 +495,6 @@ pub fn chunks(words: &[u64], from: usize, to: usize) -> Vec<u128> {
     (from / 128..to / 128).map(|c| words[2 * c] as u128 | (words[2 * c + 1] as u128) << 64).collect()
 }
 
-/// 64x64 bit-matrix transpose in place (row i bit j  <->  row j bit i).
-pub fn transpose64(a: &mut [u64; 64]) {
-    let mut j = 32;
-    let mut m: u64 = 0x0000_0000_FFFF_FFFF;
-    while j != 0 {
-        let mut k = 0;
-        while k < 64 {
-            let t = ((a[k] >> j) ^ a[k + j]) & m;
-            a[k + j] ^= t;
-            a[k] ^= t << j;
-            k = (k + j + 1) & !j;
-        }
-        j >>= 1;
-        m ^= m << j;
-    }
-}
-
-/// Rows 0..nrows (multiple of 64) of the 128 columns: row r is a u128 whose bit b is bit r of column b.
-/// `then(r, rows)` runs on each block of rows from row `r` on, while it is in cache. Blocks run in parallel.
-pub fn columns_to_rows(cols: &[Vec<u64>], nrows: usize, then: impl Fn(usize, &mut [u128]) + Sync) -> Vec<u128> {
-    assert_eq!(cols.len(), 128);
-    const BLOCK: usize = 512;
-    let mut rows = vec![0u128; nrows];
-    rows.par_chunks_mut(BLOCK).enumerate().for_each(|(k, block)| {
-        for (w, out) in block.chunks_mut(64).enumerate() {
-            let w = k * BLOCK / 64 + w;
-            for half in 0..2 {
-                let mut m = [0u64; 64];
-                for i in 0..64 {
-                    m[i] = cols[half * 64 + i][w];
-                }
-                transpose64(&mut m);
-                for r in 0..64 {
-                    out[r] |= (m[r] as u128) << (64 * half);
-                }
-            }
-        }
-        then(k * BLOCK, block);
-    });
-    rows
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,20 +509,6 @@ mod tests {
         let mut b = Array(core::array::from_fn(|i| (i as u8) * 0x11));
         c.encrypt_block(&mut b);
         assert_eq!(b.0, [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]);
-    }
-    #[test]
-    fn transpose_is_correct() {
-        let mut a = [0u64; 64];
-        for (i, x) in a.iter_mut().enumerate() {
-            *x = (i as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (i as u64) << 7;
-        }
-        let orig = a;
-        transpose64(&mut a);
-        for (i, row) in a.iter().enumerate() {
-            for (j, o) in orig.iter().enumerate() {
-                assert_eq!((row >> j) & 1, (o >> i) & 1);
-            }
-        }
     }
     #[test]
     fn ctr_block_adds_tweak_and_counter() {

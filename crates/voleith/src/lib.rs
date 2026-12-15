@@ -19,6 +19,8 @@ mod hash;
 mod prg;
 mod proof;
 mod relation;
+#[doc(hidden)]
+pub mod rows;
 mod transcript;
 #[doc(hidden)]
 pub mod vole;
@@ -233,12 +235,7 @@ fn ground(p: &Params, delta: u128) -> bool {
 /// The VOLE rows from the columns. With CRT, rows below `lay.nc` (one bit per Delta' bit) become their field elements.
 fn vole_rows(p: &Params, cols: &[Vec<u64>], lay: &Layout) -> Vec<u128> {
     let crt = p.crt_tables();
-    columns_to_rows(cols, 64 * lay.nw, |r, rows| {
-        if let Some(c) = &crt {
-            let n = lay.nc.saturating_sub(r).min(rows.len());
-            rows[..n].iter_mut().for_each(|x| *x = c.lift(*x));
-        }
-    })
+    rows::columns_to_rows(cols, 64 * lay.nw, crt.as_ref().map(|c| (c.lift_map(), lay.nc)))
 }
 
 /// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.

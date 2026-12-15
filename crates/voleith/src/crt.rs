@@ -11,6 +11,7 @@
 //! The extra places are the spec's portfolio for lambda = 128 (312 gates). The recombination
 //! matrices are found by solving the identity above, so no interpolation code is needed.
 use crate::gf::F;
+use crate::rows::Lift;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -29,8 +30,8 @@ pub struct Crt {
     mtree: u128,
     /// Column `j`: the lift of `Delta'` bit `j`.
     wcrt: Vec<u128>,
-    /// The lift of each byte value at each byte position of `Delta'`.
-    lift_tab: Vec<[u128; 256]>,
+    /// The lift, as a linear map of `Delta'`.
+    lift: Lift,
     /// Gate `e` multiplies `<f[e], u>` by `<g[e], Delta'>`.
     f: Vec<u128>,
     g: Vec<u128>,
@@ -96,17 +97,8 @@ impl Crt {
             .map(|&(_, gh)| (0..n_delta).fold(0, |acc, j| acc | (((gh & wcrt[j]).count_ones() as u128 & 1) << j)))
             .collect();
 
-        let lift_tab = wcrt
-            .chunks(8)
-            .map(|cols| {
-                let mut t = [0u128; 256];
-                for (x, e) in t.iter_mut().enumerate() {
-                    *e = cols.iter().enumerate().filter(|(b, _)| (x >> b) & 1 == 1).fold(0, |a, (_, c)| a ^ c);
-                }
-                t
-            })
-            .collect();
-        let mut crt = Crt { n_delta, degs, moduli, mtree, wcrt, lift_tab, f, g, w_tree: vec![], w_gate: vec![] };
+        let lift = Lift::new(&wcrt);
+        let mut crt = Crt { n_delta, degs, moduli, mtree, wcrt, lift, f, g, w_tree: vec![], w_gate: vec![] };
         crt.solve();
         Some(crt)
     }
@@ -117,7 +109,12 @@ impl Crt {
 
     /// `Delta` from its residue bits `Delta'`.
     pub fn lift(&self, dp: u128) -> u128 {
-        self.lift_tab.iter().zip(dp.to_le_bytes()).fold(0, |r, (t, x)| r ^ t[x as usize])
+        self.lift.apply(dp)
+    }
+
+    /// The lift as a map of rows.
+    pub fn lift_map(&self) -> &Lift {
+        &self.lift
     }
 
     /// Rows per mask block: the largest vector degree.
