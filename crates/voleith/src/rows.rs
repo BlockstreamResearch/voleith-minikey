@@ -3,28 +3,42 @@
 //! transposes and byte tables.
 use rayon::prelude::*;
 
-/// A GF(2)-linear map of 128-bit rows from the images of their low bits (the others must be zero).
+/// A GF(2)-linear map of 128-bit rows from the images of their low bits (the others must be zero), as the
+/// image of each byte value at each byte position.
+pub struct Tables(Vec<[u128; 256]>);
+
+impl Tables {
+    /// The map with `img[b]` the image of bit `b`.
+    pub fn new(img: &[u128]) -> Tables {
+        Tables(
+            img.chunks(8)
+                .map(|c| {
+                    let mut t = [0u128; 256];
+                    for x in 1..1 << c.len() {
+                        t[x] = t[x & (x - 1)] ^ c[x.trailing_zeros() as usize];
+                    }
+                    t
+                })
+                .collect(),
+        )
+    }
+
+    pub fn apply(&self, x: u128) -> u128 {
+        self.0.iter().zip(x.to_le_bytes()).fold(0, |r, (t, b)| r ^ t[b as usize])
+    }
+}
+
+/// A linear map of the rows for [`columns_to_rows`]: [`Tables`], and for GFNI its 8x8 blocks.
 pub struct Lift {
-    /// The image of each byte value at each byte position.
-    tab: Vec<[u128; 256]>,
-    /// For GFNI: `blocks[j][i]` maps input byte `j` to (its share of) output byte `i`, as an 8x8 bit matrix whose
-    /// byte `7 - b` selects the input bits of output bit `b`.
+    tab: Tables,
+    /// `blocks[j][i]` maps input byte `j` to (its share of) output byte `i`, as an 8x8 bit matrix whose byte `7 - b`
+    /// selects the input bits of output bit `b`.
     blocks: Vec<[u64; 16]>,
 }
 
 impl Lift {
     /// The map with `img[b]` the image of bit `b`.
     pub fn new(img: &[u128]) -> Lift {
-        let tab = img
-            .chunks(8)
-            .map(|c| {
-                let mut t = [0u128; 256];
-                for x in 1..1 << c.len() {
-                    t[x] = t[x & (x - 1)] ^ c[x.trailing_zeros() as usize];
-                }
-                t
-            })
-            .collect();
         let blocks = img
             .chunks(8)
             .map(|c| {
@@ -34,11 +48,11 @@ impl Lift {
                 })
             })
             .collect();
-        Lift { tab, blocks }
+        Lift { tab: Tables::new(img), blocks }
     }
 
     pub fn apply(&self, x: u128) -> u128 {
-        self.tab.iter().zip(x.to_le_bytes()).fold(0, |r, (t, b)| r ^ t[b as usize])
+        self.tab.apply(x)
     }
 }
 

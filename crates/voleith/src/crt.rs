@@ -11,7 +11,7 @@
 //! The extra places are the spec's portfolio for lambda = 128 (312 gates). The recombination
 //! matrices are found by solving the identity above, so no interpolation code is needed.
 use crate::gf::F;
-use crate::rows::Lift;
+use crate::rows::{Lift, Tables};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -141,19 +141,10 @@ impl Crt {
     }
 
     /// Free-XOR labels of the gates: for gate `e`, the sum of the label columns `cols` (one per `Delta'` bit) that
-    /// its right form selects. The sums of each byte's worth of columns are tabulated first.
+    /// its right form selects.
     pub fn labels(&self, cols: &[u128]) -> Vec<u128> {
-        let tabs: Vec<[u128; 256]> = cols
-            .chunks(8)
-            .map(|c| {
-                let mut t = [0u128; 256];
-                for x in 1..1 << c.len() {
-                    t[x] = t[x & (x - 1)] ^ c[x.trailing_zeros() as usize];
-                }
-                t
-            })
-            .collect();
-        self.g.iter().map(|&g| tabs.iter().enumerate().fold(0, |a, (i, t)| a ^ t[(g >> (8 * i)) as usize & 0xff])).collect()
+        let t = Tables::new(cols);
+        self.g.iter().map(|&g| t.apply(g)).collect()
     }
 
     /// `f_e(u)`, the left input of gate `e`.
@@ -194,11 +185,10 @@ impl Crt {
     pub fn combine(&self, tree: u128, gates: &[u64]) -> u128 {
         let mut r = 0u128;
         for (i, (wt, wg)) in self.w_tree.iter().zip(&self.w_gate).enumerate() {
-            let mut p = (wt & tree).count_ones();
-            for (a, b) in wg.iter().zip(gates) {
-                p += (a & b).count_ones();
-            }
-            r |= ((p & 1) as u128) << i;
+            // The parity of all the products: one count of their XOR.
+            let t = wt & tree;
+            let p = wg.iter().zip(gates).fold(t as u64 ^ (t >> 64) as u64, |p, (a, b)| p ^ (a & b));
+            r |= ((p.count_ones() & 1) as u128) << i;
         }
         r
     }

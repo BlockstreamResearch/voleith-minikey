@@ -218,7 +218,8 @@ fn mask_elem(rows: &[u128], at: usize) -> F {
 
 /// The free-XOR label columns: rows `lab..lab + 128` of each `Delta'` column.
 fn label_cols(cols: &[Vec<u64>], lay: &Layout, n: usize) -> Vec<u128> {
-    cols[..n].iter().map(|c| chunks(c, lay.lab, lay.lab + 128)[0]).collect()
+    let w = lay.lab / 64;
+    cols[..n].iter().map(|c| c[w] as u128 | (c[w + 1] as u128) << 64).collect()
 }
 
 /// The Delta challenge for grinding counter `ctr`: one short keyed hash, since grinding computes many
