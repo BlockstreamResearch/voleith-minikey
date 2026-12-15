@@ -451,27 +451,24 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
         tr.absorb(&a.0.to_le_bytes());
     }
     // Grind until Delta has w_grind zero top bits and an opening of at most t_open seeds.
-    // Batches of counters are tried in parallel; the first hit in counter order wins, as in a serial loop.
-    // A few hundred hashes are not worth waking the other threads. The hashes are computed 64 at a time.
+    // The hashes are computed 64 at a time, and the first hit in counter order wins, as in a serial loop.
+    // The first 2^10 counters run on this thread, as a few hundred hashes are not worth waking the others;
+    // then batches go to the pool, each twice the last, up to 2^16 counters, so that little work is wasted.
     const RUN: u64 = 64;
-    let batch = 1u64 << p.w_grind.clamp(6, 16);
     let key = tr.delta_key();
     let hit = |lo: u64| {
         let mut d = [0u128; RUN as usize];
         hash::delta_challenges(&key, lo as u32, &mut d);
         (lo..).zip(d).find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).map(|(c, d)| (c as u32, d))
     };
-    let (ctr, delta) = (0..1u64 << 32)
-        .step_by(batch as usize)
-        .find_map(|lo| {
-            let mut runs = (lo..lo + batch).step_by(RUN as usize);
-            if p.w_grind <= 8 {
-                runs.find_map(hit)
-            } else {
-                (0..batch / RUN).into_par_iter().map(|r| lo + r * RUN).filter_map(hit).find_first(|_| true)
-            }
-        })
-        .expect("grinding exhausted the counter");
+    let mut found = (0..1 << 10).step_by(RUN as usize).find_map(hit);
+    let (mut lo, mut batch) = (1u64 << 10, 1u64 << 10);
+    while found.is_none() && lo < 1 << 32 {
+        found = (0..batch / RUN).into_par_iter().map(|r| lo + r * RUN).filter_map(hit).find_first(|_| true);
+        lo += batch;
+        batch = (2 * batch).min(1 << 16);
+    }
+    let (ctr, delta) = found.expect("grinding exhausted the counter");
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);

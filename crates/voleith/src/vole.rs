@@ -426,9 +426,26 @@ impl Bavc {
         m.iter().rev().filter(move |&&a| a < self.l - 1 && has(2 * a + 1) != has(2 * a + 2)).map(move |&a| 2 * a + 1 + has(2 * a + 1) as usize)
     }
 
-    /// Number of seeds that opening all but `hidden` reveals.
+    /// Number of seeds that opening all but `hidden` reveals: each marked inner node reveals those of its two
+    /// children that are not marked, so `2 (M - tau) - (M - 1)` of them for `M` marked nodes. Grinding asks
+    /// this of many Deltas, so the marked nodes are counted a level at a time, without the list of them.
     pub fn open_size(&self, hidden: &[usize]) -> usize {
-        self.revealed(&self.marked(hidden)).count()
+        let mut level: Vec<usize> = hidden.iter().enumerate().map(|(i, &j)| self.pos(i, j)).collect();
+        let mut m = 1;
+        loop {
+            level.sort_unstable();
+            level.dedup();
+            let deepest = level[level.len() - 1];
+            if deepest == 0 {
+                return m + 1 - 2 * self.tau;
+            }
+            // Replace the nodes of the deepest level by their parents.
+            let start = (1 << (deepest + 1).ilog2()) - 1;
+            for a in level.iter_mut().filter(|a| **a >= start) {
+                m += 1;
+                *a = (*a - 1) / 2;
+            }
+        }
     }
 
     /// Seed of node `a`, from the root.
