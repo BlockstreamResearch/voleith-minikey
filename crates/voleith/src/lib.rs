@@ -384,13 +384,11 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
         (vole_hash(&u, &lay, &key).to_vec(), hash_vtilde(&vt))
     };
 
-    // 3. Witness correction.
-    let mut d = vec![0u64; lay.l.div_ceil(64)];
-    for (j, &b) in w.iter().enumerate() {
-        if b ^ bit(&u, lay.w0 + j) {
-            d[j / 64] |= 1 << (j % 64);
-        }
-    }
+    // 3. Witness correction, a word at a time (the witness rows start at a word).
+    debug_assert!(lay.w0.is_multiple_of(64));
+    let mut d: Vec<u64> =
+        w.chunks(64).zip(&u[lay.w0 / 64..]).map(|(c, u)| c.iter().rev().fold(0, |a, &b| a << 1 | b as u64) ^ u).collect();
+    clear_tail(&mut d, lay.l);
     for x in &u_tilde {
         tr.absorb(&x.to_le_bytes());
     }
