@@ -15,6 +15,8 @@ pub mod backends;
 pub mod crt;
 #[doc(hidden)]
 pub mod gf;
+mod hash;
+mod prg;
 mod proof;
 mod relation;
 mod transcript;
@@ -229,7 +231,8 @@ fn label_cols(cols: &[Vec<u64>], lay: &Layout, n: usize) -> Vec<u128> {
     cols[..n].iter().map(|c| chunks(c, lay.lab, lay.lab + 128)[0]).collect()
 }
 
-/// The Delta challenge for grinding counter `ctr`: one short keyed hash, since grinding computes many.
+/// The Delta challenge for grinding counter `ctr`: one short keyed hash, since grinding computes many
+/// (see [`hash::delta_challenges`]).
 fn delta_challenge(key: &[u8; 32], ctr: u32) -> u128 {
     u128::from_le_bytes(blake3::keyed_hash(key, &ctr.to_le_bytes()).as_bytes()[..16].try_into().unwrap())
 }
@@ -444,18 +447,24 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
     }
     // Grind until Delta has w_grind zero top bits and an opening of at most t_open seeds.
     // Batches of counters are tried in parallel; the first hit in counter order wins, as in a serial loop.
-    // A few hundred hashes are not worth waking the other threads.
+    // A few hundred hashes are not worth waking the other threads. The hashes are computed 64 at a time.
+    const RUN: u64 = 64;
     let batch = 1u64 << p.w_grind.clamp(6, 16);
     let key = tr.delta_key();
-    let hit = |c: u64| {
-        let d = delta_challenge(&key, c as u32);
-        (ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).then_some((c as u32, d))
+    let hit = |lo: u64| {
+        let mut d = [0u128; RUN as usize];
+        hash::delta_challenges(&key, lo as u32, &mut d);
+        (lo..).zip(d).find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).map(|(c, d)| (c as u32, d))
     };
     let (ctr, delta) = (0..1u64 << 32)
         .step_by(batch as usize)
         .find_map(|lo| {
-            let mut range = lo..(lo + batch).min(1 << 32);
-            if p.w_grind <= 8 { range.find_map(hit) } else { range.into_par_iter().filter_map(hit).find_first(|_| true) }
+            let mut runs = (lo..lo + batch).step_by(RUN as usize);
+            if p.w_grind <= 8 {
+                runs.find_map(hit)
+            } else {
+                (0..batch / RUN).into_par_iter().map(|r| lo + r * RUN).filter_map(hit).find_first(|_| true)
+            }
         })
         .expect("grinding exhausted the counter");
 

@@ -1,7 +1,6 @@
 //! VOLE-in-the-head: one GGM tree as a batch of tau all-but-one vector commitments, and
 //! their conversion into a VOLE correlation q = v + u * Delta over GF(2^128).
-use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
-use aes::Aes128;
+use crate::{hash, prg};
 use rayon::prelude::*;
 use std::sync::Mutex;
 
@@ -15,53 +14,84 @@ pub fn leaf_tweak(i: usize) -> u32 {
     (1 << 31) + i as u32
 }
 
-/// AES-CTR block `j` under tweak `twk`: the IV with `twk` added to its upper 32-bit word and `j` to its lower one.
-#[inline]
-fn ctr_block(iv: &Iv, twk: u32, j: u32) -> aes::Block {
-    let word = |i: usize| u32::from_le_bytes(iv[4 * i..4 * i + 4].try_into().unwrap());
-    let mut b = [0u8; 16];
-    b[0..4].copy_from_slice(&word(0).wrapping_add(j).to_le_bytes());
-    b[4..12].copy_from_slice(&iv[4..12]);
-    b[12..16].copy_from_slice(&word(3).wrapping_add(twk).to_le_bytes());
-    Array(b)
-}
-
 /// Length-doubling PRG for GGM node `node`: two blocks of the tweakable PRG with tweak `node`.
-#[inline]
 fn prg2(seed: &Seed, iv: &Iv, node: usize) -> (Seed, Seed) {
-    let c = Aes128::new(&Array(*seed));
-    let mut b = [ctr_block(iv, node as u32, 0), ctr_block(iv, node as u32, 1)];
-    c.encrypt_blocks(&mut b);
-    (b[0].into(), b[1].into())
+    let mut out = [[0u8; 16]; 2];
+    prg::prg2(&[*seed], iv, node, &mut out);
+    (out[0], out[1])
 }
 
 /// Expands a leaf seed into `out` (AES-CTR under the leaf seed, tweak `twk`).
 pub fn expand_leaf(seed: &Seed, iv: &Iv, twk: u32, out: &mut [u64]) {
-    let c = Aes128::new(&Array(*seed));
-    // `out` may hold an odd number of words: the last block fills half a pair.
-    for (n, words) in out.chunks_mut(16).enumerate() {
-        let mut blocks: [aes::Block; 8] = std::array::from_fn(|j| ctr_block(iv, twk, (8 * n + j) as u32));
-        let nblk = words.len().div_ceil(2);
-        c.encrypt_blocks(&mut blocks[..nblk]);
-        for (w, x) in words.iter_mut().zip(blocks.iter().flat_map(|b| b.chunks(8))) {
-            *w = u64::from_le_bytes(x.try_into().unwrap());
-        }
-    }
+    prg::expand(&[*seed], iv, twk, out.len(), out);
 }
 
 /// Commitment to leaf `leaf` of vector `tree`.
 pub fn leaf_com(iv: &Iv, tree: usize, leaf: usize, seed: &Seed) -> Com {
-    let mut buf = [0u8; 60];
-    buf[..20].copy_from_slice(b"minikey-voleith leaf");
-    buf[20..36].copy_from_slice(iv);
-    buf[36..40].copy_from_slice(&(tree as u32).to_le_bytes());
-    buf[40..44].copy_from_slice(&(leaf as u32).to_le_bytes());
-    buf[44..].copy_from_slice(seed);
-    *blake3::hash(&buf).as_bytes()
+    *blake3::hash(&hash::leaf_input(iv, tree, leaf, seed)).as_bytes()
 }
 
-fn xor(a: &mut [u64], b: &[u64]) {
-    a.iter_mut().zip(b).for_each(|(x, y)| *x ^= y);
+/// Defines a function whose body is compiled for the widest vectors the CPU has: the sums of the leaves spend
+/// most of their time in such loops over words.
+macro_rules! wide_fn {
+    ($(#[$m:meta])* fn $name:ident($($arg:ident: $t:ty),*) $body:block) => {
+        $(#[$m])*
+        fn $name($($arg: $t),*) {
+            #[inline(always)]
+            fn imp($($arg: $t),*) $body
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx512f")]
+                fn avx512($($arg: $t),*) { imp($($arg),*) }
+                #[target_feature(enable = "avx2")]
+                fn avx2($($arg: $t),*) { imp($($arg),*) }
+                // SAFETY: the CPU has the feature of the function.
+                if is_x86_feature_detected!("avx512f") {
+                    return unsafe { avx512($($arg),*) };
+                }
+                if is_x86_feature_detected!("avx2") {
+                    return unsafe { avx2($($arg),*) };
+                }
+            }
+            imp($($arg),*)
+        }
+    };
+}
+
+wide_fn! {
+    /// `a ^= b`.
+    fn xor(a: &mut [u64], b: &[u64]) {
+        for (x, y) in a.iter_mut().zip(b) {
+            *x ^= *y;
+        }
+    }
+}
+
+/// Leaves summed at once by [`Stream::push_group`]: `2^GROUP_BITS` of them, aligned.
+const GROUP_BITS: usize = 3;
+const GROUP: usize = 1 << GROUP_BITS;
+
+wide_fn! {
+    /// Sums the rows `r_0..r_7` of `rows` by the bits of their index into `cols`, and all of them into `r_0`.
+    fn fold_group(rows: &mut [u64], cols: &mut [Vec<u64>]) {
+        let nw = rows.len() / GROUP;
+        let (r0, r) = rows.split_at_mut(nw);
+        let (r1, r) = r.split_at(nw);
+        let (r2, r) = r.split_at(nw);
+        let (r3, r) = r.split_at(nw);
+        let (r4, r) = r.split_at(nw);
+        let (r5, r) = r.split_at(nw);
+        let (r6, r7) = r.split_at(nw);
+        let [c0, c1, c2] = cols else { unreachable!() };
+        let (c0, c1, c2) = (&mut c0[..nw], &mut c1[..nw], &mut c2[..nw]);
+        for w in 0..nw {
+            let (p01, p23, p45, p67) = (r0[w] ^ r1[w], r2[w] ^ r3[w], r4[w] ^ r5[w], r6[w] ^ r7[w]);
+            c0[w] ^= r1[w] ^ r3[w] ^ r5[w] ^ r7[w];
+            c1[w] ^= p23 ^ p67;
+            c2[w] ^= p45 ^ p67;
+            r0[w] = p01 ^ p23 ^ p45 ^ p67;
+        }
+    }
 }
 
 /// XORs `b` into a row that is allocated on first use.
@@ -113,11 +143,28 @@ impl Stream {
 
     /// Adds leaf `y`, whose expansion is `cur` (overwritten).
     fn push(&mut self, y: usize, cur: &mut [u64], out: &Mutex<Sums>) {
-        if y != self.next {
+        self.push_block(y, 0, cur, out);
+    }
+
+    /// Adds the [`GROUP`] leaves from `y` on, whose expansions are the rows of `rows` (overwritten).
+    fn push_group(&mut self, y: usize, rows: &mut [u64], out: &Mutex<Sums>) {
+        debug_assert!(y.is_multiple_of(GROUP) && self.c >= GROUP_BITS);
+        let nw = rows.len() / GROUP;
+        for c in &mut self.cols[..GROUP_BITS] {
+            c.resize(nw, 0);
+        }
+        fold_group(rows, &mut self.cols[..GROUP_BITS]);
+        self.push_block(y + GROUP - 1, GROUP_BITS, &mut rows[..nw], out);
+    }
+
+    /// Adds the sum `cur` (overwritten) of the block of `2^level` leaves that ends at `y`, once the sums of the
+    /// levels below are done.
+    fn push_block(&mut self, y: usize, level: usize, cur: &mut [u64], out: &Mutex<Sums>) {
+        if y + 1 - (1 << level) != self.next {
             self.end_run(&mut out.lock().unwrap());
         }
         self.next = y + 1;
-        let mut b = 0;
+        let mut b = level;
         // `cur` is the sum of the block of 2^b leaves that ends at `y`; it is a right half while bit `b` of `y` is set.
         while b < self.c && y >> b & 1 == 1 {
             xor_lazy(&mut self.cols[b], cur);
@@ -183,7 +230,7 @@ pub struct Opening {
 pub type Node = (usize, Option<Seed>);
 
 /// FAEST v2 batch all-but-one vector commitment: one GGM tree whose `L = sum N_i` leaves are interleaved over the `tau` vectors, in heap layout.
-/// Paths to hidden leaves that merge share their openings. The tree is never stored: it is walked depth-first.
+/// Paths to hidden leaves that merge share their openings. The tree is never stored whole: it is expanded a subtree at a time.
 pub struct Bavc {
     tau: usize,
     /// Depth of the larger vectors (`2^k` leaves); the others have `2^(k-1)`.
@@ -233,41 +280,57 @@ impl Bavc {
         }
     }
 
-    /// The level whose subtrees are walked in parallel: about 1024 leaves each, at most 1024 subtrees.
+    /// The leaf at the heap index after that of leaf `j` of vector `i`.
+    fn next_leaf(&self, (i, j): (usize, usize)) -> (usize, usize) {
+        let width = if j < 1 << (self.k - 1) { self.tau } else { self.tau1 };
+        if i + 1 < width { (i + 1, j) } else { (0, j + 1) }
+    }
+
+    /// The level whose subtrees are hashed separately: about 1024 leaves each, at most 1024 subtrees.
     fn split_level(&self) -> usize {
         (self.l.ilog2() as usize).saturating_sub(10).min(10)
     }
 
-    /// Depth-first walk, left to right, from node `a` down to the first nodes with index `until` or more, which go to `emit`.
+    /// The nodes below `start` down to the first ones with index `until` or more, left to right, into `out`.
+    /// The tree is expanded a level at a time, so that the PRG runs on many nodes at once.
     /// A node without a seed lies above a hidden leaf: its children come from `open`.
-    fn walk<E: FnMut(usize, Option<&Seed>)>(&self, start: Node, until: usize, iv: &Iv, open: Option<&Opening>, stack: &mut Vec<Node>, mut emit: E) {
-        stack.clear();
-        stack.push(start);
-        while let Some((a, seed)) = stack.pop() {
-            if a >= until {
-                emit(a, seed.as_ref());
-                continue;
+    fn descend(&self, start: Node, until: usize, iv: &Iv, open: Option<&Opening>, out: &mut Vec<Node>) {
+        out.clear();
+        // The level holds the consecutive nodes from `lo` on; `unknown` are those without a seed.
+        let (mut lo, mut level, mut next) = (start.0, vec![start.1.unwrap_or_default()], vec![]);
+        let mut unknown: Vec<usize> = start.1.is_none().then_some(start.0).into_iter().collect();
+        // Nodes with index `until` or more above the last level are right of everything below it.
+        let mut right = vec![];
+        loop {
+            let inner = until.saturating_sub(lo).min(level.len());
+            let nodes = (inner..level.len()).map(|k| (lo + k, (!unknown.contains(&(lo + k))).then_some(level[k])));
+            if inner == 0 {
+                out.extend(nodes);
+                out.extend(right.drain(..).rev().flatten());
+                return;
             }
-            let (l, r) = (2 * a + 1, 2 * a + 2);
-            match seed {
-                Some(s) => {
-                    let (sl, sr) = prg2(&s, iv, a);
-                    stack.push((r, Some(sr)));
-                    stack.push((l, Some(sl)));
-                }
-                None => {
-                    let open = open.expect("a node without a seed needs an opening");
-                    stack.push((r, open.seed(r)));
-                    stack.push((l, open.seed(l)));
+            right.push(nodes.collect::<Vec<_>>());
+            next.resize(2 * inner, Seed::default());
+            prg::prg2(&level[..inner], iv, lo, &mut next);
+            let mut below = vec![];
+            for &u in unknown.iter().filter(|&&u| u < lo + inner) {
+                let open = open.expect("a node without a seed needs an opening");
+                for c in [2 * u + 1, 2 * u + 2] {
+                    match open.seed(c) {
+                        Some(s) => next[c - (2 * lo + 1)] = s,
+                        None => below.push(c),
+                    }
                 }
             }
+            (lo, unknown) = (2 * lo + 1, below);
+            std::mem::swap(&mut level, &mut next);
         }
     }
 
-    /// The roots of the subtrees that [`Bavc::sums`] walks in parallel, left to right. `root` is `None` for the verifier.
+    /// The roots of the subtrees that [`Bavc::sums`] hashes separately, left to right. `root` is `None` for the verifier.
     pub fn top(&self, root: Option<Seed>, iv: &Iv, open: Option<&Opening>) -> Vec<Node> {
         let mut out = Vec::with_capacity(1 << self.split_level());
-        self.walk((0, root), (1 << self.split_level()) - 1, iv, open, &mut Vec::new(), |a, s| out.push((a, s.copied())));
+        self.descend((0, root), (1 << self.split_level()) - 1, iv, open, &mut out);
         out
     }
 
@@ -278,42 +341,64 @@ impl Bavc {
     pub fn sums(&self, top: &[Node], iv: &Iv, nw: usize, open: Option<&Opening>, hidden_coms: &[Com]) -> (Com, Vec<Sums>) {
         let out: Vec<Mutex<Sums>> =
             (0..self.tau).map(|i| Mutex::new(Sums { u: vec![0; nw], cols: vec![vec![0; nw]; self.depth(i)] })).collect();
-        // Leaf seeds are gathered in batches, so that the vectors of a batch can be summed one after the other
-        // with a single set of partial sums.
-        const BATCH: usize = 2048;
-        let sum_batch = |stream: &mut Stream, cur: &mut [u64], leaves: &mut Vec<(u32, u32, Seed)>| {
-            for (i, out) in out.iter().enumerate() {
-                stream.start(self.depth(i), if nw > LONG_ROW { LOCAL_LONG } else { LOCAL });
-                for (_, j, seed) in leaves.iter().filter(|x| x.0 as usize == i) {
-                    expand_leaf(seed, iv, leaf_tweak(i), cur);
-                    stream.push(*j as usize, cur, out);
+        // The leaves of vector `i` in a subtree, by consecutive index `js`: one set of partial sums serves them all.
+        let sum = |(stream, cur): &mut (Stream, Vec<u64>), (i, (js, seeds)): (usize, &(Vec<u32>, Vec<Seed>))| {
+            stream.start(self.depth(i), if nw > LONG_ROW { LOCAL_LONG } else { LOCAL });
+            // Aligned groups of consecutive leaves are summed together, the others leaf by leaf.
+            let mut at = 0;
+            while at < js.len() {
+                let (j, rest) = (js[at] as usize, &js[at..]);
+                let group =
+                    stream.c >= GROUP_BITS && j.is_multiple_of(GROUP) && rest.len() >= GROUP && rest[GROUP - 1] as usize == j + GROUP - 1;
+                let n = if group {
+                    GROUP
+                } else {
+                    1 + rest[1..].iter().take(GROUP - 1).take_while(|&&j| !(j as usize).is_multiple_of(GROUP)).count()
+                };
+                let cur = &mut cur[..n * nw];
+                prg::expand(&seeds[at..at + n], iv, leaf_tweak(i), nw, cur);
+                if group {
+                    stream.push_group(j, cur, &out[i]);
+                } else {
+                    for (&j, cur) in rest[..n].iter().zip(cur.chunks_mut(nw)) {
+                        stream.push(j as usize, cur, &out[i]);
+                    }
                 }
-                stream.finish(out);
+                at += n;
             }
-            leaves.clear();
+            stream.finish(&out[i]);
         };
-        let init = || (Stream::new(), vec![0u64; nw], Vec::new(), Vec::with_capacity(BATCH));
         let hashes: Vec<Com> = top
             .par_iter()
-            .map_init(init, |(stream, cur, stack, leaves), &node| {
-                let mut h = blake3::Hasher::new();
-                self.walk(node, self.l - 1, iv, open, stack, |a, seed| {
-                    let (i, j) = self.leaf_at(a);
+            .map(|&node| {
+                let mut nodes = Vec::new();
+                self.descend(node, self.l - 1, iv, open, &mut nodes);
+                let (mut known, mut hidden) = (Vec::with_capacity(nodes.len()), vec![]);
+                let mut by_vec = vec![(vec![], vec![]); self.tau];
+                let mut prev = (usize::MAX, (0, 0));
+                for (n, &(a, seed)) in nodes.iter().enumerate() {
+                    let (i, j) = if a == prev.0.wrapping_add(1) { self.next_leaf(prev.1) } else { self.leaf_at(a) };
+                    prev = (a, (i, j));
                     match seed {
-                        Some(seed) => {
-                            h.update(&leaf_com(iv, i, j, seed));
-                            leaves.push((i as u32, j as u32, *seed));
-                            if leaves.len() == BATCH {
-                                sum_batch(stream, cur, leaves);
-                            }
+                        Some(s) => {
+                            known.push((i, j, s));
+                            by_vec[i].0.push(j as u32);
+                            by_vec[i].1.push(s);
                         }
-                        None => {
-                            h.update(&hidden_coms[i]);
-                        }
+                        None => hidden.push((n, i)),
                     }
-                });
-                sum_batch(stream, cur, leaves);
-                *h.finalize().as_bytes()
+                }
+                // The vectors in parallel, and with the hash: enough pieces of work even when `top` has few subtrees.
+                let hash = || {
+                    let mut coms = vec![Com::default(); known.len()];
+                    hash::leaf_coms(iv, &known, &mut coms);
+                    for (n, i) in hidden {
+                        coms.insert(n, hidden_coms[i]);
+                    }
+                    *blake3::hash(coms.as_flattened()).as_bytes()
+                };
+                let init = || (Stream::new(), vec![0u64; GROUP * nw]);
+                rayon::join(hash, || by_vec.par_iter().enumerate().for_each_init(init, sum)).0
             })
             .collect();
         (*blake3::hash(hashes.as_flattened()).as_bytes(), out.into_iter().map(|m| m.into_inner().unwrap()).collect())
@@ -434,6 +519,9 @@ pub fn columns_to_rows(cols: &[Vec<u64>], nrows: usize) -> Vec<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prg::ctr_block;
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    use aes::Aes128;
 
     /// FIPS-197 C.1, whichever AES backend the CPU gets.
     #[test]
@@ -488,7 +576,7 @@ mod tests {
     /// both get the same hash of the leaf commitments.
     #[test]
     fn bavc_roundtrip() {
-        for (tau, bits) in [(16, 120), (11, 116), (6, 20), (5, 17), (4, 44), (7, 7), (3, 37)] {
+        for (tau, bits) in [(16, 120), (22, 120), (11, 116), (6, 20), (5, 17), (4, 44), (7, 7), (3, 37)] {
             let b = Bavc::new(tau, bits);
             assert_eq!((0..tau).map(|i| b.depth(i)).sum::<usize>(), bits);
             // Every leaf position is used exactly once.
@@ -500,6 +588,9 @@ mod tests {
                 }
             }
             assert!(seen[b.l - 1..].iter().all(|&x| x));
+            for a in b.l - 1..2 * b.l - 2 {
+                assert_eq!(b.next_leaf(b.leaf_at(a)), b.leaf_at(a + 1));
+            }
             let (iv, root, nw) = ([3u8; 16], [7u8; 16], 3);
             let all = leaves(&b, &root, &iv, nw);
             let sum = |i: usize, f: &dyn Fn(usize) -> bool| {
