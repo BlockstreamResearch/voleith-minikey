@@ -362,9 +362,7 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
     };
 
     tr.absorb(&h_com);
-    for c in corrections.iter().chain(&cmult) {
-        tr.absorb_words(c);
-    }
+    tr.absorb_words(&corrections.iter().chain(&cmult).flatten().copied().collect::<Vec<_>>());
 
     // 2. VOLE consistency check.
     let (u_tilde, h_v) = if p.crt {
@@ -494,9 +492,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     pad_columns(&mut cols, lay.nw);
 
     tr.absorb(&h_com);
-    for c in pf.corrections.iter().chain(&pf.cmult) {
-        tr.absorb_words(c);
-    }
+    tr.absorb_words(&pf.corrections.iter().chain(&pf.cmult).flatten().copied().collect::<Vec<_>>());
     let mut rows = columns_to_rows(&cols, 64 * lay.nw);
     lift_rows(p, &mut rows[..lay.nc]);
     let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
