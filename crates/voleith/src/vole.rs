@@ -432,6 +432,7 @@ impl Bavc {
     }
 
     /// Seed of node `a`, from the root.
+    #[cfg(test)]
     pub fn node_seed(&self, root: &Seed, iv: &Iv, a: usize) -> Seed {
         let mut path = vec![a];
         while *path.last().unwrap() > 0 {
@@ -445,9 +446,23 @@ impl Bavc {
         s
     }
 
-    /// The seeds that open all leaves but `hidden`.
-    pub fn open(&self, root: &Seed, iv: &Iv, hidden: &[usize]) -> Vec<Seed> {
-        self.revealed(&self.marked(hidden)).map(|a| self.node_seed(root, iv, a)).collect()
+    /// The seeds that open all leaves but `hidden`, and the seeds of the hidden leaves.
+    /// One walk down the marked nodes: every seed revealed or hidden is a child of one.
+    pub fn open(&self, root: &Seed, iv: &Iv, hidden: &[usize]) -> (Vec<Seed>, Vec<Seed>) {
+        let m = self.marked(hidden);
+        // The children of each marked node, in the order of `m`, where parents come first.
+        let mut kids: Vec<(Seed, Seed)> = Vec::with_capacity(m.len());
+        let seed = |kids: &[(Seed, Seed)], a: usize| {
+            let p = (a - 1) / 2;
+            let k = kids[m.binary_search(&p).expect("the parent of a marked node or of a revealed one is marked")];
+            if a == 2 * p + 1 { k.0 } else { k.1 }
+        };
+        for &a in &m {
+            let s = if a == 0 { *root } else { seed(&kids, a) };
+            kids.push(if a < self.l - 1 { prg2(&s, iv, a) } else { Default::default() });
+        }
+        let open = self.revealed(&m).map(|a| seed(&kids, a)).collect();
+        (open, hidden.iter().enumerate().map(|(i, &j)| seed(&kids, self.pos(i, j))).collect())
     }
 
     /// Reads an opening of all leaves but `hidden`. `None` if it has the wrong number of seeds.
@@ -607,8 +622,9 @@ mod tests {
             }
             for seed in 0..20usize {
                 let hidden: Vec<usize> = (0..tau).map(|i| (seed * 2654435761 + i * 97) % (1 << b.depth(i))).collect();
-                let open = b.open(&root, &iv, &hidden);
+                let (open, hidden_seeds) = b.open(&root, &iv, &hidden);
                 assert_eq!(open.len(), b.open_size(&hidden));
+                assert!(hidden.iter().enumerate().all(|(i, &j)| hidden_seeds[i] == all[i][j].0));
                 assert!(open.len() <= bits);
                 let coms: Vec<Com> = hidden.iter().enumerate().map(|(i, &j)| leaf_com(&iv, i, j, &all[i][j].0)).collect();
                 let op = b.opening(&open, &hidden).unwrap();

@@ -436,9 +436,9 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);
-    let mut nodes = bavc.open(&root, &iv, &ds);
+    let (mut nodes, hidden) = bavc.open(&root, &iv, &ds);
     nodes.resize(p.t_open, [0u8; 16]);
-    let hidden_coms = (0..p.tau).map(|i| leaf_com(&iv, i, ds[i], &bavc.node_seed(&root, &iv, bavc.pos(i, ds[i])))).collect();
+    let hidden_coms = hidden.iter().enumerate().map(|(i, s)| leaf_com(&iv, i, ds[i], s)).collect();
     let a_tilde = a_tilde[1..].to_vec();
     let nmult = p.crt_tables().map_or(0, |c| c.nmult());
     Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) }
