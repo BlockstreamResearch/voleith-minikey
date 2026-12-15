@@ -382,10 +382,11 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
     let (u_tilde, h_v) = if p.crt {
         // Over the field: the committed bits, the labels and the QuickSilver masks, hidden by four more masks.
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let bits = (lay.w0..lay.w0 + lay.l).chain(lay.lab..lay.lab + 128);
-        let ut = kos_hash(&key, bits.clone().map(|j| F::from_bit(bit(&u, j))).chain(ustar[..nm].iter().copied()),
+        let (bits, labs) = (lay.w0..lay.w0 + lay.l, lay.lab..lay.lab + 128);
+        let (us, vs): (Vec<u128>, Vec<u128>) = ustar[..nm].iter().zip(&vstar[..nm]).map(|(a, b)| (a.0, b.0)).unzip();
+        let ut = kos_hash(&key, &[Part::Bits(&u, bits.clone()), Part::Bits(&u, labs.clone()), Part::Elems(&us)],
             std::array::from_fn(|m| ustar[nm + m]));
-        let vt = kos_hash(&key, bits.map(|j| F(rows[j])).chain(vstar[..nm].iter().copied()),
+        let vt = kos_hash(&key, &[Part::Elems(&rows[bits]), Part::Elems(&rows[labs]), Part::Elems(&vs)],
             std::array::from_fn(|m| vstar[nm + m]));
         (ut.iter().map(|x| x.0).collect::<Vec<_>>(), hash_vtilde(&vt.map(|x| x.0)))
     } else {
@@ -541,8 +542,9 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     // VOLE consistency check: the verifier rebuilds the prover's tags from its keys and u_tilde.
     let h_v = if p.crt {
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let x0 = (lay.w0..lay.w0 + lay.l).chain(lay.lab..lay.lab + 128).map(|j| F(rows[j])).chain(qstar[..nm].iter().copied());
-        let qt = kos_hash(&key, x0, std::array::from_fn(|m| qstar[nm + m]));
+        let qs: Vec<u128> = qstar[..nm].iter().map(|q| q.0).collect();
+        let x0 = [Part::Elems(&rows[lay.w0..lay.w0 + lay.l]), Part::Elems(&rows[lay.lab..lay.lab + 128]), Part::Elems(&qs)];
+        let qt = kos_hash(&key, &x0, std::array::from_fn(|m| qstar[nm + m]));
         hash_vtilde(&std::array::from_fn::<u128, 4, _>(|j| (qt[j] + F(pf.u_tilde[j]) * dl).0))
     } else {
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
