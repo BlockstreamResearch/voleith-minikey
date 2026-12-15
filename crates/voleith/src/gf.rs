@@ -12,6 +12,15 @@ impl F {
     pub fn from_bit(b: bool) -> F {
         F(b as u128)
     }
+    /// The inverse, `self^(2^128 - 2)`; zero for zero.
+    pub fn inv(self) -> F {
+        // 2^128 - 2 has every bit set but the lowest.
+        let mut r = F::ONE;
+        for _ in 0..127 {
+            r = r * r * self;
+        }
+        r * r
+    }
 }
 
 #[inline(always)]
@@ -46,65 +55,145 @@ pub(crate) fn has_clmul() -> bool {
     *CLMUL
 }
 
-/// The 255-bit carry-less product of `a` and `b`, as (high, low) halves.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "pclmulqdq,sse2")]
-#[inline]
-unsafe fn clmul128_x86(a: u128, b: u128) -> (u128, u128) {
-    use std::arch::x86_64::*;
-    let x = _mm_set_epi64x((a >> 64) as i64, a as i64);
-    let y = _mm_set_epi64x((b >> 64) as i64, b as i64);
-    let lo = _mm_clmulepi64_si128(x, y, 0x00);
-    let hi = _mm_clmulepi64_si128(x, y, 0x11);
-    let mid = _mm_xor_si128(_mm_clmulepi64_si128(x, y, 0x01), _mm_clmulepi64_si128(x, y, 0x10));
-    // SAFETY: __m128i and u128 have the same size.
-    let (lo, hi, mid): (u128, u128, u128) =
-        unsafe { (std::mem::transmute(lo), std::mem::transmute(hi), std::mem::transmute(mid)) };
-    (hi ^ (mid >> 64), lo ^ (mid << 64))
+/// Multiplication in GF(2^128) as kernels inline it: hot loops take the multiplier as a type parameter and are
+/// compiled once per multiplier, the hardware ones under their target features (see `backends::Tape`).
+pub(crate) trait Clmul {
+    /// `a * b`, unreduced.
+    fn wide(a: F, b: F) -> Wide;
+    /// `a * b`.
+    fn mul(a: F, b: F) -> F;
 }
 
-/// The 255-bit carry-less product of `a` and `b`, as (high, low) halves.
+/// Bit by bit, for CPUs without carry-less multiply.
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "aes"), allow(dead_code))]
+pub(crate) struct Soft;
+impl Clmul for Soft {
+    #[inline(always)]
+    fn wide(a: F, b: F) -> Wide {
+        let (a0, a1, b0, b1) = (a.0 as u64, (a.0 >> 64) as u64, b.0 as u64, (b.0 >> 64) as u64);
+        let mid = clmul64_soft(a0, b1) ^ clmul64_soft(a1, b0);
+        Wide { hi: clmul64_soft(a1, b1) ^ (mid >> 64), lo: clmul64_soft(a0, b0) ^ (mid << 64) }
+    }
+    #[inline(always)]
+    fn mul(a: F, b: F) -> F {
+        Self::wide(a, b).reduce()
+    }
+}
+
+/// x86-64 PCLMULQDQ. Only for code that runs after [`has_clmul`] under `#[target_feature(enable = "pclmulqdq")]`,
+/// where it inlines.
 #[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn clmul128(a: u128, b: u128) -> (u128, u128) {
-    if has_clmul() {
-        // SAFETY: the CPU supports PCLMULQDQ (checked above).
-        unsafe { clmul128_x86(a, b) }
-    } else {
-        clmul128_soft(a, b)
+pub(crate) struct Pclmul;
+#[cfg(target_arch = "x86_64")]
+impl Pclmul {
+    /// The 255-bit product, as its high and low halves.
+    #[inline(always)]
+    fn clmul(a: F, b: F) -> [std::arch::x86_64::__m128i; 2] {
+        use std::arch::x86_64::*;
+        // SAFETY: the callers run with PCLMULQDQ (see above); __m128i and u128 have the same size.
+        unsafe {
+            let (x, y) = (std::mem::transmute::<u128, __m128i>(a.0), std::mem::transmute::<u128, __m128i>(b.0));
+            let mid = _mm_xor_si128(_mm_clmulepi64_si128(x, y, 0x01), _mm_clmulepi64_si128(x, y, 0x10));
+            let (lo, hi) = (_mm_clmulepi64_si128(x, y, 0x00), _mm_clmulepi64_si128(x, y, 0x11));
+            [_mm_xor_si128(hi, _mm_srli_si128(mid, 8)), _mm_xor_si128(lo, _mm_slli_si128(mid, 8))]
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+impl Clmul for Pclmul {
+    #[inline(always)]
+    fn wide(a: F, b: F) -> Wide {
+        let [hi, lo] = Self::clmul(a, b);
+        use std::arch::x86_64::__m128i;
+        // SAFETY: __m128i and u128 have the same size.
+        unsafe { Wide { hi: std::mem::transmute::<__m128i, u128>(hi), lo: std::mem::transmute::<__m128i, u128>(lo) } }
+    }
+    #[inline(always)]
+    fn mul(a: F, b: F) -> F {
+        use std::arch::x86_64::*;
+        let [hi, lo] = Self::clmul(a, b);
+        // SAFETY: as in `clmul`.
+        unsafe {
+            // x^128 = x^7 + x^2 + x + 1 (0x87): fold the top 64 bits, then the 64 bits and the overflow at x^128.
+            let p = _mm_set_epi64x(0, 0x87);
+            let t = _mm_clmulepi64_si128(hi, p, 0x01);
+            let (lo, g) = (_mm_xor_si128(lo, _mm_slli_si128(t, 8)), _mm_xor_si128(hi, _mm_srli_si128(t, 8)));
+            F(std::mem::transmute::<__m128i, u128>(_mm_xor_si128(lo, _mm_clmulepi64_si128(g, p, 0x00))))
+        }
     }
 }
 
 /// AArch64 (Apple Silicon included): PMULL, part of the AES extension every Apple core has.
 #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-#[inline(always)]
-fn clmul128(a: u128, b: u128) -> (u128, u128) {
-    use std::arch::aarch64::*;
-    let (a0, a1) = (a as u64, (a >> 64) as u64);
-    let (b0, b1) = (b as u64, (b >> 64) as u64);
-    // SAFETY: the `aes` target feature is enabled at compile time.
-    let (lo, hi, mid) = unsafe { (vmull_p64(a0, b0), vmull_p64(a1, b1), vmull_p64(a0, b1) ^ vmull_p64(a1, b0)) };
-    (hi ^ (mid >> 64), lo ^ (mid << 64))
+pub(crate) struct Pmull;
+#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+impl Pmull {
+    /// The 255-bit product, as its high and low halves.
+    #[inline(always)]
+    fn clmul(a: F, b: F) -> [std::arch::aarch64::uint8x16_t; 2] {
+        use std::arch::aarch64::*;
+        let (a0, a1, b0, b1) = (a.0 as u64, (a.0 >> 64) as u64, b.0 as u64, (b.0 >> 64) as u64);
+        // SAFETY: the `aes` target feature is enabled at compile time.
+        unsafe {
+            let m = |x, y| vreinterpretq_u8_p128(vmull_p64(x, y));
+            let (z, mid) = (vdupq_n_u8(0), veorq_u8(m(a0, b1), m(a1, b0)));
+            [veorq_u8(m(a1, b1), vextq_u8(mid, z, 8)), veorq_u8(m(a0, b0), vextq_u8(z, mid, 8))]
+        }
+    }
+}
+#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+impl Clmul for Pmull {
+    #[inline(always)]
+    fn wide(a: F, b: F) -> Wide {
+        let [hi, lo] = Self::clmul(a, b);
+        use std::arch::aarch64::uint8x16_t;
+        // SAFETY: uint8x16_t and u128 have the same size.
+        unsafe { Wide { hi: std::mem::transmute::<uint8x16_t, u128>(hi), lo: std::mem::transmute::<uint8x16_t, u128>(lo) } }
+    }
+    #[inline(always)]
+    fn mul(a: F, b: F) -> F {
+        use std::arch::aarch64::*;
+        let [hi, lo] = Self::clmul(a, b);
+        // SAFETY: the `aes` target feature is enabled at compile time; uint8x16_t and u128 have the same size.
+        unsafe {
+            // x^128 = x^7 + x^2 + x + 1 (0x87): fold the top 64 bits, then the 64 bits and the overflow at x^128.
+            let z = vdupq_n_u8(0);
+            let t = vreinterpretq_u8_p128(vmull_p64(vgetq_lane_u64(vreinterpretq_u64_u8(hi), 1), 0x87));
+            let (lo, g) = (veorq_u8(lo, vextq_u8(z, t, 8)), veorq_u8(hi, vextq_u8(t, z, 8)));
+            let g = vreinterpretq_u8_p128(vmull_p64(vgetq_lane_u64(vreinterpretq_u64_u8(g), 0), 0x87));
+            F(std::mem::transmute::<uint8x16_t, u128>(veorq_u8(lo, g)))
+        }
+    }
 }
 
-#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "aes"))))]
-#[inline(always)]
-fn clmul128(a: u128, b: u128) -> (u128, u128) {
-    clmul128_soft(a, b)
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq,sse2")]
+#[inline]
+unsafe fn mul_x86(a: F, b: F) -> F {
+    Pclmul::mul(a, b)
 }
 
-#[cfg_attr(all(target_arch = "aarch64", target_feature = "aes"), allow(dead_code))]
-fn clmul128_soft(a: u128, b: u128) -> (u128, u128) {
-    let (a0, a1) = (a as u64, (a >> 64) as u64);
-    let (b0, b1) = (b as u64, (b >> 64) as u64);
-    let mid = clmul64_soft(a0, b1) ^ clmul64_soft(a1, b0);
-    (clmul64_soft(a1, b1) ^ (mid >> 64), clmul64_soft(a0, b0) ^ (mid << 64))
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq,sse2")]
+#[inline]
+unsafe fn wide_x86(a: F, b: F) -> Wide {
+    Pclmul::wide(a, b)
 }
 
 #[inline(always)]
 fn mul_impl(a: u128, b: u128) -> u128 {
-    let (hi, lo) = clmul128(a, b);
-    reduce(hi, lo)
+    #[cfg(target_arch = "x86_64")]
+    let p = if has_clmul() {
+        // SAFETY: the CPU supports PCLMULQDQ (checked above).
+        unsafe { mul_x86(F(a), F(b)) }
+    } else {
+        Soft::mul(F(a), F(b))
+    };
+    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    let p = Pmull::mul(F(a), F(b));
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "aes"))))]
+    let p = Soft::mul(F(a), F(b));
+    p.0
 }
 
 /// A product in GF(2^128) before its reduction. Sums of products reduce once, at the end.
@@ -116,11 +205,21 @@ pub struct Wide {
 
 impl Wide {
     pub const ZERO: Wide = Wide { hi: 0, lo: 0 };
-    /// `a * b`, unreduced.
+    /// `a * b`, unreduced, with the best multiplier the CPU has (for code outside the kernels).
     #[inline(always)]
     pub fn mul(a: F, b: F) -> Wide {
-        let (hi, lo) = clmul128(a.0, b.0);
-        Wide { hi, lo }
+        #[cfg(target_arch = "x86_64")]
+        let p = if has_clmul() {
+            // SAFETY: the CPU supports PCLMULQDQ (checked above).
+            unsafe { wide_x86(a, b) }
+        } else {
+            Soft::wide(a, b)
+        };
+        #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+        let p = Pmull::wide(a, b);
+        #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "aes"))))]
+        let p = Soft::wide(a, b);
+        p
     }
     #[inline(always)]
     pub fn reduce(self) -> F {
@@ -252,19 +351,41 @@ mod tests {
         assert_eq!(mul64(u64::MAX, u64::MAX), mul64_slow(u64::MAX, u64::MAX));
     }
 
+    /// The products of `M`, reduced and unreduced, against the bit-by-bit ones.
+    fn check<M: Clmul>(x: u128, y: u128) {
+        assert_eq!(M::mul(F(x), F(y)).0, mul_soft(x, y));
+        let mut s = M::wide(F(x), F(y));
+        s += M::wide(F(y), F(x ^ y));
+        assert_eq!(s.reduce().0, mul_soft(x, y) ^ mul_soft(y, x ^ y));
+    }
+
     #[test]
     fn mul_matches_soft() {
         let mut x: u128 = 0x0123456789abcdef_fedcba9876543210;
         let mut y: u128 = 0xdeadbeefcafebabe_1122334455667788;
         for _ in 0..1000 {
             assert_eq!(mul_impl(x, y), mul_soft(x, y));
-            assert_eq!(clmul128(x, y), clmul128_soft(x, y));
-            let mut s = Wide::mul(F(x), F(y));
-            s += Wide::mul(F(y), F(x ^ y));
-            assert_eq!(s.reduce().0, mul_soft(x, y) ^ mul_soft(y, x ^ y));
+            check::<Soft>(x, y);
+            #[cfg(target_arch = "x86_64")]
+            if has_clmul() {
+                check::<Pclmul>(x, y);
+            }
+            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            check::<Pmull>(x, y);
             x = x.rotate_left(13) ^ y.wrapping_mul(3);
             y = y.rotate_left(7) ^ x;
         }
+        assert_eq!(mul_impl(u128::MAX, u128::MAX), mul_soft(u128::MAX, u128::MAX));
+    }
+
+    #[test]
+    fn inverse() {
+        let mut x = F(0x0123456789abcdef_fedcba9876543210);
+        for _ in 0..100 {
+            assert_eq!(x * x.inv(), F::ONE);
+            x = x * x + F(3);
+        }
+        assert_eq!(F::ONE.inv(), F::ONE);
+        assert_eq!(F::ZERO.inv(), F::ZERO);
     }
 }
-impl Wide { #[inline(always)] pub fn fake(a: F, b: F) -> Wide { Wide { hi: a.0, lo: b.0 } } }

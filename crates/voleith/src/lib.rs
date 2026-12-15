@@ -259,43 +259,29 @@ fn deltas(bavc: &Bavc, delta: u128) -> Vec<usize> {
 
 /// Independent random coefficients for the constraints. Powers of one challenge would let a false
 /// constraint pass with probability n / 2^128; a random linear combination keeps it at 2^-128.
-fn quicksilver_coeffs(tr: &mut Transcript) -> Coeffs {
-    Coeffs::new(tr.challenge_stream(b"quicksilver"))
+fn quicksilver_coeffs(tr: &mut Transcript, n: usize) -> Vec<F> {
+    coeffs(tr.challenge_stream(b"quicksilver"), n)
 }
 
-/// Proves in zero knowledge that the prover knows `witness` satisfying `rel`, bound to `msg`.
-///
-/// Panics if `p` or `rel` is not valid, or if `witness` does not satisfy `rel`.
-pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
-    assert!(p.is_valid(), "unsupported parameters {p:?}");
-    assert!(rel.is_valid(), "unsupported relation instance");
-    let (tape, w) = Tape::get_with(rel, p.dmax, Some(witness));
-    let (w, ok) = w.expect("a pass on the witness");
-    assert!(ok, "the witness does not satisfy the relation");
-    prove_with(p, rel, &tape, msg, w)
+/// The prover's VOLE, its masks and its consistency check, all before the witness enters.
+struct Vole {
+    corrections: Vec<Vec<u64>>,
+    cmult: Vec<Vec<u64>>,
+    /// The random bits of the VOLE, and its rows.
+    u: Vec<u64>,
+    rows: Vec<u128>,
+    /// The field masks and their tags.
+    ustar: Vec<F>,
+    vstar: Vec<F>,
+    u_tilde: Vec<u128>,
+    h_v: [u8; 32],
 }
 
-/// Runs the prover on an arbitrary assignment of the committed bits, satisfying or not.
-/// For soundness tests only: the verifier must reject anything it produces from a bad
-/// assignment.
-#[doc(hidden)]
-pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
-    prove_with(p, rel, &Tape::get(rel, p.dmax), msg, w)
-}
-
-fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: Vec<bool>) -> Proof {
-    let lay = layout_from(p, w.len(), tape.n_constraints);
+/// Steps 1 and 2 of the prover; `tops` are random top bits for the masks with CRT.
+fn commit_vole(p: &Params, lay: &Layout, root: &[u8; 16], iv: &Iv, tops: &[u128], tr: &mut Transcript) -> Vole {
     let bavc = p.bavc();
-    let mut rng = rand::rng();
-    let mut iv_pre = [0u8; 16];
-    rng.fill_bytes(&mut iv_pre);
-    let mut root = [0u8; 16];
-    rng.fill_bytes(&mut root);
-    let mut tr = Transcript::new(p, rel, msg, &iv_pre);
-    let iv = tr.iv();
-
     // 1. One GGM tree, walked once: leaf commitments and small VOLEs.
-    let (h_com, sums) = bavc.sums(&bavc.top(Some(root), &iv, None), &iv, lay.nw, None, &[]);
+    let (h_com, sums) = bavc.sums(&bavc.top(Some(*root), iv, None), iv, lay.nw, None, &[]);
     let (us, mut cols): (Vec<Vec<u64>>, Vec<Vec<u64>>) = {
         let (us, cols): (Vec<_>, Vec<_>) = sums.into_iter().map(|s| (s.u, s.cols)).unzip();
         (us, cols.into_iter().flatten().collect())
@@ -330,15 +316,15 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
                         }
                         s += d;
                     }
-                    c.mask(ulow, rng.random::<u128>() & ((1 << p.w_grind) - 1))
+                    c.mask(ulow, tops[m] & ((1 << p.w_grind) - 1))
                 })
                 .collect();
             // AND gates: each label pair hashes to one share and one correction bit per mask.
             let lab_u = chunks(&u, lay.lab, lay.lab + 128)[0];
-            let labels = c.labels(&label_cols(&cols, &lay, c.n_delta));
+            let labels = c.labels(&label_cols(&cols, lay, c.n_delta));
             let gates: Vec<(u32, u128)> = (0..).zip(labels).flat_map(|(e, l)| [(e, l), (e, l ^ lab_u)]).collect();
             let mut h = vec![0u32; gates.len()];
-            hash::mask_hashes(&iv, &gates, &mut h);
+            hash::mask_hashes(iv, &gates, &mut h);
             let h: Vec<(u32, u32)> = h.chunks(2).map(|h| (h[0], h[1])).collect();
             let words = c.nmult().div_ceil(64);
             let (mut vbar, mut cm) = (vec![], vec![]);
@@ -379,10 +365,64 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
     } else {
         // Over GF(2), column by column.
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
-        let mut h = vole_hashes(&cols.iter().chain([&u]).map(|c| &c[..]).collect::<Vec<_>>(), &lay, &key);
+        let mut h = vole_hashes(&cols.iter().chain([&u]).map(|c| &c[..]).collect::<Vec<_>>(), lay, &key);
         let uh = h.pop().unwrap();
         (uh.to_vec(), hash_vtilde(h.as_flattened()))
     };
+
+    Vole { corrections, cmult, u, rows, ustar, vstar, u_tilde, h_v }
+}
+
+/// Proves in zero knowledge that the prover knows `witness` satisfying `rel`, bound to `msg`.
+///
+/// Panics if `p` or `rel` is not valid, or if `witness` does not satisfy `rel`.
+pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
+    assert!(p.is_valid(), "unsupported parameters {p:?}");
+    assert!(rel.is_valid(), "unsupported relation instance");
+    let (tape, built) = Tape::get_with(rel, p.dmax, Some(witness));
+    prove_with(p, rel, &tape, msg, || {
+        let (w, ok) = built.unwrap_or_else(|| {
+            let v = backends::values(rel, p.dmax, Some(witness));
+            (v.w, v.ok)
+        });
+        assert!(ok, "the witness does not satisfy the relation");
+        w
+    })
+}
+
+/// Runs the prover on an arbitrary assignment of the committed bits, satisfying or not.
+/// For soundness tests only: the verifier must reject anything it produces from a bad
+/// assignment.
+#[doc(hidden)]
+pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
+    let tape = Tape::get(rel, p.dmax);
+    assert_eq!(w.len(), tape.n_bits, "one value per committed bit");
+    prove_with(p, rel, &tape, msg, || w)
+}
+
+/// The prover, given the pass that gives the committed bits: it runs on this thread while the pool builds
+/// the VOLE, which does not need them.
+fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: impl FnOnce() -> Vec<bool>) -> Proof {
+    let lay = layout_from(p, tape.n_bits, tape.n_constraints);
+    let bavc = p.bavc();
+    let mut rng = rand::rng();
+    let mut iv_pre = [0u8; 16];
+    rng.fill_bytes(&mut iv_pre);
+    let mut root = [0u8; 16];
+    rng.fill_bytes(&mut root);
+    let mut tr = Transcript::new(p, rel, msg, &iv_pre);
+    let iv = tr.iv();
+
+    // 1-2. Everything before the witness correction, on the pool, while this thread runs the witness pass.
+    // The masks' random top bits are drawn here, as the generator stays on this thread.
+    let tops: Vec<u128> = (0..p.dmax + 3).map(|_| rng.random()).collect();
+    let mut vole = None;
+    let w = rayon::in_place_scope(|s| {
+        s.spawn(|_| vole = Some(commit_vole(p, &lay, &root, &iv, &tops, &mut tr)));
+        w()
+    });
+    let Vole { corrections, cmult, u, rows, ustar, vstar, u_tilde, h_v } = vole.expect("the VOLE");
+    let nm = p.dmax - 1;
 
     // 3. Witness correction, a word at a time (the witness rows start at a word).
     debug_assert!(lay.w0.is_multiple_of(64));
@@ -394,11 +434,10 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let mut r = quicksilver_coeffs(&mut tr);
-    drop(cols);
+    let r = quicksilver_coeffs(&mut tr, tape.n_constraints);
 
     // 4. Constraint check.
-    let acc = tape.prove(&w, &rows[lay.w0..lay.w0 + lay.l], &mut r);
+    let acc = tape.prove(&w, &rows[lay.w0..lay.w0 + lay.l], &r);
     drop(rows);
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
@@ -548,7 +587,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let mut r = quicksilver_coeffs(&mut tr);
+    let r = quicksilver_coeffs(&mut tr, tape.n_constraints);
     drop(cols);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
@@ -556,7 +595,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     for i in 1..=DMAX {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
-    let Some(mut a0) = tape.verify(&rows[lay.w0..lay.w0 + lay.l], &pf.d, &delta_pow, &mut r) else {
+    let Some(mut a0) = tape.verify(&rows[lay.w0..lay.w0 + lay.l], &pf.d, &delta_pow, &r) else {
         return false;
     };
     for (&dp, &qm) in delta_pow.iter().zip(&qstar[..nm]) {

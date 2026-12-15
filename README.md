@@ -56,7 +56,7 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 |---|---|
 | `crates/voleith/src/lib.rs` | `Params`, the row layout, `prove` and `verify`, generic over a relation |
 | `crates/voleith/src/relation.rs` | The `Relation` trait: public inputs, witness and circuit |
-| `crates/voleith/src/backends.rs` | The circuit recorded once as a tape of gates, then run by the prover (polynomials in `Delta`) and the verifier (values at `Delta`) |
+| `crates/voleith/src/backends.rs` | The circuit recorded once as a tape of gates in runs of one kind, then run by the prover (at `dmax + 1` points, interpolated) and the verifier (at `Delta`) |
 | `crates/voleith/src/vole.rs` | The GGM tree and vector commitment, leaf expansion with AES, the streamed VOLE conversion |
 | `crates/voleith/src/crt.rs` | FAEST v3's CRT tables: the moduli, the lift of `Delta` and the 312 gates of the masks |
 | `crates/voleith/src/vole_check.rs` | The VOLE consistency hashes of FAEST v2 and v3 |
