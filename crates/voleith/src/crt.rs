@@ -117,7 +117,7 @@ impl Crt {
 
     /// `Delta` from its residue bits `Delta'`.
     pub fn lift(&self, dp: u128) -> u128 {
-        self.lift_tab.iter().enumerate().fold(0, |r, (i, t)| r ^ t[(dp >> (8 * i)) as usize & 0xff])
+        self.lift_tab.iter().zip(dp.to_le_bytes()).fold(0, |r, (t, x)| r ^ t[x as usize])
     }
 
     /// Rows per mask block: the largest vector degree.

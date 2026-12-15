@@ -513,20 +513,26 @@ pub fn transpose64(a: &mut [u64; 64]) {
 }
 
 /// Rows 0..nrows (multiple of 64) of the 128 columns: row r is a u128 whose bit b is bit r of column b.
-pub fn columns_to_rows(cols: &[Vec<u64>], nrows: usize) -> Vec<u128> {
+/// `then(r, rows)` runs on each block of rows from row `r` on, while it is in cache. Blocks run in parallel.
+pub fn columns_to_rows(cols: &[Vec<u64>], nrows: usize, then: impl Fn(usize, &mut [u128]) + Sync) -> Vec<u128> {
     assert_eq!(cols.len(), 128);
+    const BLOCK: usize = 512;
     let mut rows = vec![0u128; nrows];
-    rows.chunks_mut(64).enumerate().for_each(|(w, out)| {
-        for half in 0..2 {
-            let mut m = [0u64; 64];
-            for i in 0..64 {
-                m[i] = cols[half * 64 + i][w];
-            }
-            transpose64(&mut m);
-            for r in 0..64 {
-                out[r] |= (m[r] as u128) << (64 * half);
+    rows.par_chunks_mut(BLOCK).enumerate().for_each(|(k, block)| {
+        for (w, out) in block.chunks_mut(64).enumerate() {
+            let w = k * BLOCK / 64 + w;
+            for half in 0..2 {
+                let mut m = [0u64; 64];
+                for i in 0..64 {
+                    m[i] = cols[half * 64 + i][w];
+                }
+                transpose64(&mut m);
+                for r in 0..64 {
+                    out[r] |= (m[r] as u128) << (64 * half);
+                }
             }
         }
+        then(k * BLOCK, block);
     });
     rows
 }

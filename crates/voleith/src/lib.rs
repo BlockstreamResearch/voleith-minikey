@@ -230,11 +230,15 @@ fn ground(p: &Params, delta: u128) -> bool {
     p.w_grind == 0 || delta >> (128 - p.w_grind) == 0
 }
 
-/// With CRT, maps each VOLE row (one bit per Delta' bit) to its field element.
-fn lift_rows(p: &Params, rows: &mut [u128]) {
-    if let Some(c) = p.crt_tables() {
-        rows.iter_mut().for_each(|r| *r = c.lift(*r));
-    }
+/// The VOLE rows from the columns. With CRT, rows below `lay.nc` (one bit per Delta' bit) become their field elements.
+fn vole_rows(p: &Params, cols: &[Vec<u64>], lay: &Layout) -> Vec<u128> {
+    let crt = p.crt_tables();
+    columns_to_rows(cols, 64 * lay.nw, |r, rows| {
+        if let Some(c) = &crt {
+            let n = lay.nc.saturating_sub(r).min(rows.len());
+            rows[..n].iter_mut().for_each(|x| *x = c.lift(*x));
+        }
+    })
 }
 
 /// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.
@@ -310,8 +314,7 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
         .collect();
     pad_columns(&mut cols, lay.nw);
     // The rows that all vectors agree on become field elements; with CRT, the mask rows after them stay as they are.
-    let mut rows = columns_to_rows(&cols, 64 * lay.nw);
-    lift_rows(p, &mut rows[..lay.nc]);
+    let rows = vole_rows(p, &cols, &lay);
     let nm = p.dmax - 1;
 
     // Field masks: dmax - 1 for QuickSilver, then four for the VOLE check with CRT.
@@ -493,8 +496,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
 
     tr.absorb(&h_com);
     tr.absorb_words(&pf.corrections.iter().chain(&pf.cmult).flatten().copied().collect::<Vec<_>>());
-    let mut rows = columns_to_rows(&cols, 64 * lay.nw);
-    lift_rows(p, &mut rows[..lay.nc]);
+    let rows = vole_rows(p, &cols, &lay);
     let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
     let nm = p.dmax - 1;
 
