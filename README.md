@@ -82,15 +82,15 @@ Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments
 
 | Setting | Vectors `tau` | `w_grind` | Leaves per vector | `t_open` | Degree | CRT masks |
 |---|---|---|---|---|---|---|
-| `Params::with_tau(22)` | 22 | 8 | 2^5 to 2^6 | 104 | 6 | no |
-| `Params::FAST` | 16 | 8 | 2^7 to 2^8 | 110 | 6 | yes |
-| `Params::SMALL` | 11 | 12 | 2^10 to 2^11 | 108 | 6 | yes |
-| `Params::with_tau(10)` | 10 | 12 | 2^11 to 2^12 | 109 | 6 | yes |
-| `Params::with_tau(8)` | 8 | 16 | 2^14 | 106 | 6 | yes |
-| `Params::with_tau(7)` | 7 | 16 | 2^16 | 107 | 6 | yes |
-| `Params::with_tau(6)` | 6 | 20 | 2^18 | 104 | 6 | yes |
-| `Params::with_tau(5)` | 5 | 24 | 2^20 to 2^21 | 101 | 6 | yes |
-| `Params::with_tau(4)` | 4 | 24 | 2^26 | 101 | 6 | yes |
+| `Params::with_tau(22)` | 22 | 8 | 2^5 to 2^6 | 104 | 10 | no |
+| `Params::FAST` | 16 | 8 | 2^7 to 2^8 | 110 | 10 | yes |
+| `Params::SMALL` | 11 | 12 | 2^10 to 2^11 | 108 | 10 | yes |
+| `Params::with_tau(10)` | 10 | 12 | 2^11 to 2^12 | 109 | 10 | yes |
+| `Params::with_tau(8)` | 8 | 16 | 2^14 | 106 | 10 | yes |
+| `Params::with_tau(7)` | 7 | 16 | 2^16 | 107 | 10 | yes |
+| `Params::with_tau(6)` | 6 | 20 | 2^18 | 104 | 10 | yes |
+| `Params::with_tau(5)` | 5 | 24 | 2^20 to 2^21 | 101 | 10 | yes |
+| `Params::with_tau(4)` | 4 | 24 | 2^26 | 101 | 10 | yes |
 
 `t_open` caps the seeds an opening reveals. 110 at 16 vectors is FAEST-128f's value; the others were picked by simulation: the median opening, which every other `Delta` meets, so grinding costs about 2^(w_grind + 1) hashes. Grinding runs in parallel batches and keeps the first counter that works.
 
@@ -100,7 +100,7 @@ Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments
 
 ## Benchmarks
 
-Apple M4 Pro, 30-character minikey, medians of 11 runs:
+Apple M4 Pro, 30-character minikey, medians of 11 runs, at degree 6 (the default before degree 10):
 
 | Vectors | Leaves per vector | Degree | Committed bits | Prove | Verify | Proof | Peak RSS |
 |---|---|---|---|---|---|---|---|
@@ -115,7 +115,7 @@ Apple M4 Pro, 30-character minikey, medians of 11 runs:
 | 4 | 2^26 | 6 | 7 328 | 9.5 s | 9.4 s | 5.8 KiB | 7.3 MiB |
 | 16, degree 2 | 2^7 to 2^8 | 2 | 22 418 | 5.5 ms | 3.6 ms | 46.6 KiB | 5.8 MiB |
 
-With `dmax = 10` (`Params { dmax: 10, ..p }`) the circuit commits 5 561 bits and every proof is 13 to 19% smaller, at about the same time: up to 0.8 ms slower at `tau >= 7`, faster below.
+With `dmax = 10`, now the default, the circuit commits 5 561 bits and every proof is 13 to 19% smaller (21 to 24% for the SHA-512 relation, 19.6 K -> 14.8 K bits), at about the same time: degree 8 saves almost nothing (7 080 bits), and with the faster engine degree 10 proves and verifies as fast as degree 6 within noise on a 4-core Xeon. `Params { dmax: 6, ..p }` gives back the old setting and 0.7 more bits of soundness.
 
 | Vectors | 22 | 16 | 11 | 10 | 8 | 7 | 6 | 5 | 4 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -144,11 +144,11 @@ cargo run --release --bin bench -- hash160 11      # a relation of the pq-recove
 
 - **Not audited.** The code has no constant-time care. The tests are not a soundness proof.
 - **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1, and the commitment, masks and VOLE check follow FAEST v3. Four departures have no proof here:
-  - the constraint check goes up to degree 6, or 10 as an option. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
+  - the constraint check goes up to degree 10, or 6 as an option. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
   - the VOLE check hashes about 7.5 K elements, while FAEST v3 proves its bound up to 2^12. The same argument gives a hash error near 2^-508 instead of 2^-512, and a consistency error near 2^-150 instead of 2^-154;
   - grinding goes up to 24 bits, against 7 to 8 in FAEST-128. A cheating prover still needs about 2^(128 - w_grind) tries at 2^w_grind hashes each, so 2^128 hash calls, but at `tau <= 5` only 104 bits of that come from the challenge and the rest is BLAKE3 work;
   - the free-XOR labels are 128 dedicated random rows rather than witness bits, and H5 is built on BLAKE3. The CRT gate set is FAEST v3's lambda = 128 set, with the recombination solved by linear algebra rather than taken from the spec's tables.
-- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^125.4 at degree 6 and 2^124.7 at degree 10, for every `tau`. This is a few bits short of 128.
+- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^124.7 at degree 10 (the default) and 2^125.4 at degree 6, for every `tau`. This is a few bits short of 128.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 

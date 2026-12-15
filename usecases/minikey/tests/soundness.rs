@@ -7,7 +7,7 @@ use voleith_relations::Sha256Preimage;
 use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 10, ..Params::FAST }];
+const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -312,7 +312,7 @@ fn several_flipped_bits_are_caught() {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (state >> 33) as usize
     };
-    for p in [Params::FAST, Params { dmax: 10, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
+    for p in [Params::FAST, Params { dmax: 6, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
         let (w, _, _) = witness(&p, WIKI, 30, &sk);
         for _ in 0..3000 {
             let mut bad = w.clone();

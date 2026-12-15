@@ -6,7 +6,7 @@ use voleith_pq_recovery::pubkey::{hash160, sha256, test_pubkey, GENERATOR, GENER
 use voleith_pq_recovery::{layout, prove, prove_with_witness, synthesize, verify, witness, witness_of, Error, Kind, Params, Proof, Statement, Target};
 
 const PK: &[u8] = &GENERATOR;
-const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 10, ..Params::FAST }];
+const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
 const RELATIONS: [Kind; 3] = [Kind::Hash160, Kind::Sha256, Kind::Ripemd160];
 
 /// A statement with one bit of its hash flipped.
@@ -215,7 +215,7 @@ fn cases() -> Vec<(Vec<u8>, usize, Target)> {
 #[test]
 fn every_committed_bit_is_constrained() {
     use rayon::prelude::*;
-    for (n, p) in [Params::FAST, Params { dmax: 10, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }].into_iter().enumerate() {
+    for (n, p) in [Params::FAST, Params { dmax: 6, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }].into_iter().enumerate() {
         for (pk, len, target) in cases() {
             let (w, _, ok) = witness(&p, &pk, len, &target);
             assert!(ok);
@@ -418,7 +418,7 @@ fn several_flipped_bits_are_caught() {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (state >> 33) as usize
     };
-    for p in [Params::FAST, Params { dmax: 10, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
+    for p in [Params::FAST, Params { dmax: 6, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
         for (pk, len, target) in cases() {
             let (w, _, _) = witness(&p, &pk, len, &target);
             for _ in 0..1000 {

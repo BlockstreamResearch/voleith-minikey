@@ -118,7 +118,7 @@ fn prove_does_not_take_the_relation() {
 #[test]
 fn honest_proofs_verify_and_are_bound() {
     let msg = [0x42u8; 32];
-    let settings = [Params::FAST, Params { dmax: 24, ..Params::SMALL }, Params { crt: false, dmax: 16, ..Params::FAST }, Params { dmax: 10, ..Params::FAST }];
+    let settings = [Params::FAST, Params { dmax: 24, ..Params::SMALL }, Params { crt: false, dmax: 16, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
     for (i, p) in settings.into_iter().enumerate() {
         let sk = key(i as u32);
         let compressed = i != 1;

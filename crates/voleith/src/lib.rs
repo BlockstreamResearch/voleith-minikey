@@ -51,7 +51,8 @@ pub struct Params {
     /// Most seeds an opening may reveal. The prover rejects a Delta whose opening needs more.
     /// Lower means smaller proofs and more hashing; at most `128 - w_grind`.
     pub t_open: usize,
-    /// Degree budget of the constraints, 2 to 10. The settings use 6; 10 gives smaller proofs.
+    /// Degree budget of the constraints, 2 to 24. The settings use 10, which commits the fewest bits for the hashes;
+    /// each doubling costs one bit of soundness (see the README).
     pub dmax: usize,
     /// FAEST v3's CRT construction: vector `i` works modulo its own irreducible and Delta is
     /// the CRT lift of the vectors' challenges. Needs enough irreducibles of the vector
@@ -63,15 +64,15 @@ impl Params {
     /// Default grinding: 2^8 hashes, as in FAEST-128f. Smaller `tau` grind more, see [`Params::with_tau`].
     pub const W_GRIND: usize = 8;
     /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
-    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, crt: true };
+    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 10, crt: true };
     /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like), 12 grinding bits.
-    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, crt: true };
-    /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
+    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 10, crt: true };
+    /// Numbers of vectors with a benchmarked setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Memory does not depend on it, but time does:
     /// 5 vectors take under a second and 4 about 16 s.
     pub const TAUS: [usize; 9] = [22, 16, 11, 10, 8, 7, 6, 5, 4];
 
-    /// The degree-6 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
+    /// The degree-10 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
     /// For [`Params::TAUS`], `w_grind` and `t_open` are tuned: smaller `tau` grind more, which halves the
     /// vectors per extra bit, and `t_open` is about the median opening, so grinding retries twice on average.
     /// Other values of `tau` use the default grinding and never reject an opening.
@@ -88,7 +89,7 @@ impl Params {
             4 => (24, 101),
             _ => (Self::W_GRIND, 128 - Self::W_GRIND),
         };
-        let p = Params { tau, w_grind, t_open, dmax: 6, crt: false };
+        let p = Params { tau, w_grind, t_open, dmax: 10, crt: false };
         if !p.is_valid() {
             return None;
         }

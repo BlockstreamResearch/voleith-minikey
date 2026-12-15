@@ -4,7 +4,7 @@
 //! Relations: `minikey` (the default: a 30-character Casascius minikey), and those of the pq-recovery usecase:
 //! `hash160`, `sha256`, `ripemd160`, `privkey` (`hash160`, `sha256` and `privkey` also with `-uncompressed`, for a 65-byte key),
 //! `bip32`, `bip32-midstate`, `bip32-hardened`, `bip32-hardened-midstate`, `master-digest`.
-//! With no configuration: tau in {22, 16, 11, 10, 8, 7, 6} at degree 6, plus the degree-2
+//! With no configuration: tau in {22, 16, 11, 10, 8, 7, 6} at degree 10, plus the degree-2
 //! circuit at tau 16 for reference. Missing `w_grind` and `t_open` come from [`Params::with_tau`].
 //! tau = 5 takes about half a second a proof and tau = 4 about 9 s: ask for them with `bench 3 5,6` and `bench 1 4,6`.
 
