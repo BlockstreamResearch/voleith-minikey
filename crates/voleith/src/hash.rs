@@ -446,7 +446,7 @@ mod tests {
         delta_challenges_with(b, &key, ctr, &mut got);
         soft::delta_challenges(&key, ctr, &mut want);
         assert_eq!(got, want);
-        let gates: Vec<(u32, u128)> = (0..37).map(|n| (n * 9, (n as u128).wrapping_mul(0x9E3779B97F4A7C15_F39CC0605CEDC835))).collect();
+        let gates: Vec<(u32, u128)> = (0..37).map(|n| (n * 9, (n as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060))).collect();
         let (mut got, mut want) = (vec![0u32; 37], vec![0u32; 37]);
         mask_hashes_with(b, &iv, &gates, &mut got);
         soft::mask_hashes(&iv, &gates, &mut want);

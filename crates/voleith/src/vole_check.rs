@@ -241,18 +241,20 @@ mod x86 {
         let n = x[0].len() / 8 * 8;
         for i in (0..n).step_by(8) {
             for j in 0..5 {
-                // SAFETY: elements i..i + 8 are in `x[j]`, as long as `x[0]`.
-                let (xa, xb) = unsafe { (_mm512_loadu_si512(x[j][..n].as_ptr().add(i).cast()), _mm512_loadu_si512(x[j][..n].as_ptr().add(i + 4).cast())) };
-                let (a, b) = (y[j], s8[j]);
-                let lo = _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x00>(a, b), _mm512_clmulepi64_epi128::<0x00>(xa, s4[j]));
-                let hi = _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x11>(a, b), _mm512_clmulepi64_epi128::<0x11>(xa, s4[j]));
+                let p = x[j][i..i + 8].as_ptr();
+                // SAFETY: `p` points to 8 elements.
+                let (xa, xb) = unsafe { (_mm512_loadu_si512(p.cast()), _mm512_loadu_si512(p.add(4).cast())) };
+                let (a, b, s) = (y[j], s8[j], s4[j]);
+                let lo = _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x00>(a, b), _mm512_clmulepi64_epi128::<0x00>(xa, s));
+                let hi = _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x11>(a, b), _mm512_clmulepi64_epi128::<0x11>(xa, s));
                 let mid = _mm512_ternarylogic_epi64::<0x96>(
                     _mm512_clmulepi64_epi128::<0x01>(a, b),
                     _mm512_clmulepi64_epi128::<0x10>(a, b),
-                    _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x01>(xa, s4[j]), _mm512_clmulepi64_epi128::<0x10>(xa, s4[j])),
+                    _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x01>(xa, s), _mm512_clmulepi64_epi128::<0x10>(xa, s)),
                 );
                 // The product is h x^128 + l; fold the top half of h, then the bottom half, by x^128 = 0x87.
-                let (l, h) = (_mm512_xor_si512(lo, _mm512_bslli_epi128::<8>(mid)), _mm512_xor_si512(hi, _mm512_bsrli_epi128::<8>(mid)));
+                let l = _mm512_xor_si512(lo, _mm512_bslli_epi128::<8>(mid));
+                let h = _mm512_xor_si512(hi, _mm512_bsrli_epi128::<8>(mid));
                 let c = _mm512_clmulepi64_epi128::<0x01>(h, k);
                 let (l, h) = (_mm512_xor_si512(l, _mm512_bslli_epi128::<8>(c)), _mm512_xor_si512(h, _mm512_bsrli_epi128::<8>(c)));
                 y[j] = _mm512_ternarylogic_epi64::<0x96>(l, _mm512_clmulepi64_epi128::<0x00>(h, k), xb);
@@ -338,7 +340,8 @@ mod tests {
         let x1 = [F(1), F(2), F(3), F(4)];
         for (from, to, n) in [(128, 128 + 7328, elems.len()), (3, 5, 0), (5, 12000, 7), (0, 0, 9), (64, 72, BLOCK)] {
             let parts = [Part::Bits(&words, from..to), Part::Bits(&words, 0..128), Part::Elems(&elems[..n])];
-            let xs = (from..to).chain(0..128).map(|i| F::from_bit((words[i / 64] >> (i % 64)) & 1 == 1)).chain(elems[..n].iter().map(|&x| F(x)));
+            let bits = (from..to).chain(0..128).map(|i| F::from_bit((words[i / 64] >> (i % 64)) & 1 == 1));
+            let xs = bits.chain(elems[..n].iter().map(|&x| F(x)));
             let mut y = [F::ZERO; 5];
             for x in xs {
                 for (yj, &sj) in y.iter_mut().zip(&key.s) {

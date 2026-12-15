@@ -335,8 +335,8 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
                 .collect();
             // AND gates: each label pair hashes to one share and one correction bit per mask.
             let lab_u = chunks(&u, lay.lab, lay.lab + 128)[0];
-            let gates: Vec<(u32, u128)> =
-                c.labels(&label_cols(&cols, &lay, c.n_delta)).into_iter().enumerate().flat_map(|(e, l)| [(e as u32, l), (e as u32, l ^ lab_u)]).collect();
+            let labels = c.labels(&label_cols(&cols, &lay, c.n_delta));
+            let gates: Vec<(u32, u128)> = (0..).zip(labels).flat_map(|(e, l)| [(e, l), (e, l ^ lab_u)]).collect();
             let mut h = vec![0u32; gates.len()];
             hash::mask_hashes(&iv, &gates, &mut h);
             let h: Vec<(u32, u32)> = h.chunks(2).map(|h| (h[0], h[1])).collect();
@@ -505,7 +505,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
             if pf.cmult.iter().any(|r| r.len() != c.nmult().div_ceil(64)) {
                 return false;
             }
-            let gates: Vec<(u32, u128)> = c.labels(&label_cols(&cols, &lay, c.n_delta)).into_iter().enumerate().map(|(e, l)| (e as u32, l)).collect();
+            let gates: Vec<(u32, u128)> = (0..).zip(c.labels(&label_cols(&cols, &lay, c.n_delta))).collect();
             let mut he = vec![0u32; gates.len()];
             hash::mask_hashes(&iv, &gates, &mut he);
             let h: Vec<(u32, bool)> = he.into_iter().enumerate().map(|(e, he)| (he, c.right(e, delta))).collect();

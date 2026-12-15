@@ -33,12 +33,14 @@ pub struct Lift {
     tab: Tables,
     /// `blocks[j][i]` maps input byte `j` to (its share of) output byte `i`, as an 8x8 bit matrix whose byte `7 - b`
     /// selects the input bits of output bit `b`.
+    #[cfg(target_arch = "x86_64")]
     blocks: Vec<[u64; 16]>,
 }
 
 impl Lift {
     /// The map with `img[b]` the image of bit `b`.
     pub fn new(img: &[u128]) -> Lift {
+        #[cfg(target_arch = "x86_64")]
         let blocks = img
             .chunks(8)
             .map(|c| {
@@ -48,7 +50,11 @@ impl Lift {
                 })
             })
             .collect();
-        Lift { tab: Tables::new(img), blocks }
+        Lift {
+            tab: Tables::new(img),
+            #[cfg(target_arch = "x86_64")]
+            blocks,
+        }
     }
 
     pub fn apply(&self, x: u128) -> u128 {
@@ -168,15 +174,21 @@ mod x86 {
         };
         // Back to rows: a 16x16 byte transpose in each 128-bit lane, by unpacking bytes, then pairs, quads and
         // octets. Lane l of v4[h][g][f][z] is row 16 l + 8 h + 4 g + 2 f + z.
-        let v1: [[__m512i; 2]; 8] =
-            std::array::from_fn(|p| [_mm512_unpacklo_epi8(a[2 * p], a[2 * p + 1]), _mm512_unpackhi_epi8(a[2 * p], a[2 * p + 1])]);
+        let v1: [[__m512i; 2]; 8] = std::array::from_fn(|p| {
+            let (x, y) = (a[2 * p], a[2 * p + 1]);
+            [_mm512_unpacklo_epi8(x, y), _mm512_unpackhi_epi8(x, y)]
+        });
         let v2: [[[__m512i; 2]; 2]; 4] = std::array::from_fn(|c| {
-            std::array::from_fn(|h| [_mm512_unpacklo_epi16(v1[2 * c][h], v1[2 * c + 1][h]), _mm512_unpackhi_epi16(v1[2 * c][h], v1[2 * c + 1][h])])
+            std::array::from_fn(|h| {
+                let (x, y) = (v1[2 * c][h], v1[2 * c + 1][h]);
+                [_mm512_unpacklo_epi16(x, y), _mm512_unpackhi_epi16(x, y)]
+            })
         });
         let v3: [[[[__m512i; 2]; 2]; 2]; 2] = std::array::from_fn(|e| {
             std::array::from_fn(|h| {
                 std::array::from_fn(|g| {
-                    [_mm512_unpacklo_epi32(v2[2 * e][h][g], v2[2 * e + 1][h][g]), _mm512_unpackhi_epi32(v2[2 * e][h][g], v2[2 * e + 1][h][g])]
+                    let (x, y) = (v2[2 * e][h][g], v2[2 * e + 1][h][g]);
+                    [_mm512_unpacklo_epi32(x, y), _mm512_unpackhi_epi32(x, y)]
                 })
             })
         });
