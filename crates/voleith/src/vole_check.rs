@@ -6,7 +6,7 @@ use crate::Layout;
 /// Output length of the VOLE check: 128 + B bits with B = 16.
 pub(crate) const VOLE_CHECK_BITS: usize = 128 + 16;
 
-/// The key of [`vole_hash`]: r_0..r_3, s in GF(2^128) and t in GF(2^64).
+/// The key of [`vole_hashes`]: r_0..r_3, s in GF(2^128) and t in GF(2^64).
 pub(crate) struct VoleHashKey {
     r: [F; 4],
     s: F,
@@ -19,24 +19,49 @@ impl VoleHashKey {
     }
 }
 
-/// FAEST v2 VOLEHash of one column: polynomial hashes over GF(2^128) and GF(2^64) of the first `l1` bits,
+/// FAEST v2 VOLEHash of each column: polynomial hashes over GF(2^128) and GF(2^64) of the first `l1` bits,
 /// mixed by a 2x2 matrix, truncated to 144 bits and masked by the last 144 bits of the column.
 /// The second output word holds 16 bits. GF(2)-linear, about 2^-144-almost universal for our input length.
-pub(crate) fn vole_hash(words: &[u64], lay: &Layout, key: &VoleHashKey) -> [u128; 2] {
-    let mut h0 = F::ZERO;
-    for c in chunks(words, 0, lay.l1) {
-        h0 = h0 * key.s + F(c);
+///
+/// Horner's rule runs on all the columns side by side, so that their products do not wait for each other.
+pub(crate) fn vole_hashes(cols: &[&[u64]], lay: &Layout, key: &VoleHashKey) -> Vec<[u128; 2]> {
+    #[inline(always)]
+    fn imp(cols: &[&[u64]], lay: &Layout, key: &VoleHashKey) -> Vec<[u128; 2]> {
+        let mut h0 = vec![F::ZERO; cols.len()];
+        for c in 0..lay.l1 / 128 {
+            for (h, w) in h0.iter_mut().zip(cols) {
+                *h = *h * key.s + F(w[2 * c] as u128 | (w[2 * c + 1] as u128) << 64);
+            }
+        }
+        let mut h1 = vec![0u64; cols.len()];
+        for i in 0..lay.l1 / 64 {
+            for (h, w) in h1.iter_mut().zip(cols) {
+                *h = mul64(*h, key.t) ^ w[i];
+            }
+        }
+        cols.iter()
+            .zip(h0.into_iter().zip(h1))
+            .map(|(w, (h0, h1))| {
+                let h1 = F(h1 as u128);
+                let h2 = key.r[0] * h0 + key.r[1] * h1;
+                let h3 = key.r[2] * h0 + key.r[3] * h1;
+                let m = chunks(w, lay.l1, lay.l1 + 128)[0];
+                let m16 = (w[lay.l1 / 64 + 2] & 0xffff) as u128;
+                [h2.0 ^ m, (h3.0 & 0xffff) ^ m16]
+            })
+            .collect()
     }
-    let mut h1 = 0u64;
-    for &w in &words[..lay.l1 / 64] {
-        h1 = mul64(h1, key.t) ^ w;
+    #[cfg(target_arch = "x86_64")]
+    if crate::gf::has_clmul() {
+        /// Compiled with PCLMULQDQ, so that the products inline.
+        #[target_feature(enable = "pclmulqdq")]
+        fn clmul(cols: &[&[u64]], lay: &Layout, key: &VoleHashKey) -> Vec<[u128; 2]> {
+            imp(cols, lay, key)
+        }
+        // SAFETY: the CPU has PCLMULQDQ.
+        return unsafe { clmul(cols, lay, key) };
     }
-    let h1 = F(h1 as u128);
-    let h2 = key.r[0] * h0 + key.r[1] * h1;
-    let h3 = key.r[2] * h0 + key.r[3] * h1;
-    let m = chunks(words, lay.l1, lay.l1 + 128)[0];
-    let m16 = (words[lay.l1 / 64 + 2] & 0xffff) as u128;
-    [h2.0 ^ m, (h3.0 & 0xffff) ^ m16]
+    imp(cols, lay, key)
 }
 
 /// The key of [`kos_hash`]: r_0..r_3 and s_0..s_3 in GF(2^128), s_4 in GF(2^64).

@@ -379,8 +379,9 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, tape: &Tape, msg: &[u8; 32], w: 
     } else {
         // Over GF(2), column by column.
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
-        let vt: Vec<u128> = cols.iter().flat_map(|c| vole_hash(c, &lay, &key)).collect();
-        (vole_hash(&u, &lay, &key).to_vec(), hash_vtilde(&vt))
+        let mut h = vole_hashes(&cols.iter().chain([&u]).map(|c| &c[..]).collect::<Vec<_>>(), &lay, &key);
+        let uh = h.pop().unwrap();
+        (uh.to_vec(), hash_vtilde(h.as_flattened()))
     };
 
     // 3. Witness correction, a word at a time (the witness rows start at a word).
@@ -533,19 +534,14 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     } else {
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
         // Column by column, shifted by u_tilde where Delta has a 1.
-        let vt: Vec<u128> = cols
-            .iter()
-            .enumerate()
-            .flat_map(|(gb, c)| {
-                let mut h = vole_hash(c, &lay, &key);
-                if (delta >> gb) & 1 == 1 {
-                    h[0] ^= pf.u_tilde[0];
-                    h[1] ^= pf.u_tilde[1];
-                }
-                h
-            })
-            .collect();
-        hash_vtilde(&vt)
+        let mut vt = vole_hashes(&cols.iter().map(|c| &c[..]).collect::<Vec<_>>(), &lay, &key);
+        for (gb, h) in vt.iter_mut().enumerate() {
+            if (delta >> gb) & 1 == 1 {
+                h[0] ^= pf.u_tilde[0];
+                h[1] ^= pf.u_tilde[1];
+            }
+        }
+        hash_vtilde(vt.as_flattened())
     };
     for x in &pf.u_tilde {
         tr.absorb(&x.to_le_bytes());
