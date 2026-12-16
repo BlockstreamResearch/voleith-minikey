@@ -23,7 +23,7 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# LaTeX build files (report/)
+# LaTeX build files (paper/)
 *.aux
 *.bbl
 *.blg
