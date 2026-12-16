@@ -340,8 +340,8 @@ fn parameter_selection() {
     // Invalid parameters never verify.
     let (st, pf) = prove(&Params::FAST, Kind::Sha256, PK, &[0; 32]).unwrap();
     assert!(!verify(&Params { dmax: 7, ..Params::FAST }, &st, &pf));
-    assert!(Params { dmax: 24, ..Params::FAST }.is_valid());
-    assert!(!Params { dmax: 25, ..Params::FAST }.is_valid());
+    assert!(Params { dmax: 16, ..Params::FAST }.is_valid());
+    assert!(!Params { dmax: 17, ..Params::FAST }.is_valid());
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
     assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
     assert!(!Params { w_grind: Params::MAX_W_GRIND + 1, ..Params::with_tau(4).unwrap() }.is_valid());

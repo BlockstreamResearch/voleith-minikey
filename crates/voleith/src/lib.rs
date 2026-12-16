@@ -52,7 +52,7 @@ pub struct Params {
     /// Most seeds an opening may reveal. The prover rejects a Delta whose opening needs more.
     /// Lower means smaller proofs and more hashing; at most `128 - w_grind`.
     pub t_open: usize,
-    /// Degree budget of the constraints, 2 to 24. The settings use 10, which commits the fewest bits for the hashes;
+    /// Degree budget of the constraints, 2 to 16. The settings use 10, which commits the fewest bits for the hashes;
     /// each doubling costs one bit of soundness (see the README).
     pub dmax: usize,
     /// FAEST v3's CRT construction: vector `i` works modulo its own irreducible and Delta is
@@ -114,7 +114,7 @@ impl Params {
     }
 
     /// Whether the parameters are supported: `w_grind <= 28`, `4 <= tau <= 128 - w_grind`,
-    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 24`, and `crt` only
+    /// `t_open <= 128 - w_grind`, `2 <= dmax <= 16`, and `crt` only
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {

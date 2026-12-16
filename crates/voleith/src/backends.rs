@@ -19,9 +19,9 @@ use crate::gf::{wide_each, Clmul, Wide, F};
 use crate::Relation;
 use voleith_gadgets::{Core, Ctx};
 
-/// Largest supported degree budget. The settings use 10, which commits the fewest bits for the hashes; circuits
-/// with long products (such as a scalar multiplication on secp256k1) gain from budgets up to 24.
-pub const DMAX: usize = 24;
+/// Largest supported degree budget. The settings use 10, which commits the fewest bits for the hashes; above it
+/// the hashes save almost nothing, and every doubling costs one bit of soundness.
+pub const DMAX: usize = 16;
 
 /// One random coefficient per constraint, from the transcript's output.
 pub fn coeffs(mut xof: blake3::OutputReader, n: usize) -> Vec<F> {
@@ -662,7 +662,7 @@ const WINDOW: usize = 1 << 14;
 ///
 /// Gates move only within windows of [`WINDOW`] recorded gates, so that wires live about as long as in the
 /// recorded order: on the whole circuit at once, a run of one kind takes ready gates from anywhere in a large
-/// circuit and keeps millions of wires live (16.6M slots on a 300K-bit circuit at degree 24, against 31K).
+/// circuit and keeps millions of wires live (16.6M slots on a 300K-bit circuit, against 31K).
 fn schedule(gates: &[Gate], wires: usize) -> Vec<u32> {
     // The gate that makes each wire, and the gates that read it.
     let mut maker = vec![u32::MAX; wires];
@@ -827,7 +827,7 @@ mod tests {
     /// The direct passes give the same field elements as those of the tape.
     #[test]
     fn direct_matches_tape() {
-        for dmax in [6, 10, 24] {
+        for dmax in [6, 10, 16] {
             let (direct, taped) = (passes(&circuit(dmax, false)), passes(&circuit(dmax, true)));
             assert_eq!(direct.0, taped.0, "budget {dmax}");
             assert_eq!(direct.1.map(|s| s.0), taped.1.map(|s| s.0), "budget {dmax}");
