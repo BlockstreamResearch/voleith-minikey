@@ -8,8 +8,8 @@
 //!
 //! Additions mod 2^32 and mod 2^64 are carry-save trees whose output is committed, see [`Ctx::sum`].
 //!
-//! The gadgets: [`sha256`], [`ripemd160`] and [`sha512`] are the hash functions, and [`secp256k1`] is the
-//! public key of a secret scalar.
+//! The gadgets: [`sha256`], [`ripemd160`] and [`sha512`] are the hash functions, and [`secp256k1`] has the
+//! sums modulo the group order that BIP32 derivation takes.
 
 pub mod ripemd160;
 pub mod secp256k1;

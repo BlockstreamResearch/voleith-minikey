@@ -11,7 +11,7 @@ The repository is a workspace. The proof system (`crates/voleith`) is generic ov
 | Use case | What it proves | Proof at `tau = 7`, degree 6 |
 |---|---|---|
 | [`usecases/minikey`](usecases/minikey) (this README) | knowledge of a minikey with `sk = SHA256(minikey)` | 8.8 KiB |
-| [`usecases/pq-recovery`](usecases/pq-recovery/README.md) | for a hash-protected output: knowledge of the public key behind `RIPEMD160(SHA256(pk))`, behind `SHA256(pk)`, of `SHA256(pk)` itself, or of the private key; for an output whose key is public: knowledge of the chain code that derived it with BIP32 | 8.6 to 15.2 KiB for the hashes of a compressed key, 265 KiB from the private key (degree 24), 33 to 70 KiB for BIP32 |
+| [`usecases/pq-recovery`](usecases/pq-recovery/README.md) | for a hash-protected output: knowledge of the public key behind `RIPEMD160(SHA256(pk))`, behind `SHA256(pk)`, or of `SHA256(pk)` itself; for an output whose key is public: knowledge of the chain code that derived it with BIP32 | 8.6 to 15.2 KiB for the hashes of a compressed key, 33 to 70 KiB for BIP32 |
 
 ## Usage
 
@@ -69,7 +69,7 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 | `crates/gadgets/src/sha256.rs` | SHA-256: one compression with a known output, and the hash of a message of any length |
 | `crates/gadgets/src/ripemd160.rs` | RIPEMD-160 of a SHA-256 digest |
 | `crates/gadgets/src/sha512.rs` | SHA-512: the compression function in the circuit and in the clear |
-| `crates/gadgets/src/secp256k1.rs` | `x * G` on secp256k1 for a secret scalar |
+| `crates/gadgets/src/secp256k1.rs` | Sums modulo the secp256k1 group order, for the hardened BIP32 hop |
 | `crates/relations/src/sha256_preimage.rs` | `SHA256(m) = digest` for a secret one-block message |
 | `crates/relations/src/pubkey.rs` | Hashes of a secret public key, and of the public key of a secret private key |
 | `crates/relations/src/bip32.rs` | One step of a BIP32 derivation: HMAC-SHA512 under a secret chain code |
@@ -168,17 +168,18 @@ cargo run --release --bin bench -- 5 5,6           # tau = 5
 cargo run --release --bin bench -- 1 4,6           # tau = 4: about 9 s a proof
 RAYON_NUM_THREADS=1 cargo run --release --bin bench -- 11
 cargo run --release --bin bench -- hash160 11      # a relation of the pq-recovery use case; its README lists them
+cargo run --release --bin bench -- all            # every relation and tau, peak RSS per setting, the machine first
 ```
 
 ## Caveats
 
 - **Not audited.** The code has no constant-time care. The tests are not a soundness proof.
 - **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1, and the commitment, masks and VOLE check follow FAEST v3. Four departures have no proof here:
-  - the constraint check goes up to degree 10, or 6 as an option, and up to 24 for the relation on a private key. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10, 2^-123.4 at degree 24. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
+  - the constraint check goes up to degree 10, or 6 as an option. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
   - the VOLE check hashes about 7.5 K elements, while FAEST v3 proves its bound up to 2^12. The same argument gives a hash error near 2^-508 instead of 2^-512, and a consistency error near 2^-150 instead of 2^-154;
   - grinding goes up to 28 bits, against 7 to 8 in FAEST-128. A cheating prover still needs about 2^(128 - w_grind) tries at 2^w_grind hashes each, so 2^128 hash calls, but at `tau = 4` only 100 bits of that come from the challenge and the rest is BLAKE3 work;
   - the free-XOR labels are mid-circuit committed bits rather than the key of a block cipher, and H5 is built on BLAKE3. The proof reveals those 128 bits XOR the labels, so a verifier who guesses them learns the masks and with them a hash of the witness. They depend on all of the witness and the public digest does not give them, so guessing them is as hard as guessing the witness (up to 128 bits), and a verifier who can guess the witness can already check the guess against the statement. The CRT gate set is FAEST v3's lambda = 128 set, with the recombination solved by linear algebra rather than taken from the spec's tables.
-- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^124.7 at degree 10 (the default), 2^125.4 at degree 6 and 2^123.4 at degree 24, for every `tau`. This is a few bits short of 128.
+- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^124.7 at degree 10 (the default) and 2^125.4 at degree 6, for every `tau`. This is a few bits short of 128.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 

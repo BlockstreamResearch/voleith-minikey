@@ -61,7 +61,7 @@ For the hardened relations there is nothing to rebuild: `data` and `I_L` are ins
 A thief knows `child`. Suppose the proof were "I know `c` and `parent` with `parent + HMAC(c, data)_L = child`", with `parent` a free secret. Then any `c` and any `data` work: compute `I_L` and set `parent = child - I_L`. The parent key must be tied to what is hashed.
 
 - **Hardened index.** `data` contains `parent` itself. Hashing the secret `parent` in the circuit ties it at no extra cost, so it can stay secret. This is `Bip32Hardened`.
-- **Normal index.** `data` contains `parent * G`. Tying `parent` to it inside the circuit is a scalar multiplication, the 265 KiB of `Kind::PrivKey`. Showing `parent` instead lets the verifier do that multiplication. This is `Bip32`.
+- **Normal index.** `data` contains `parent * G`. Tying `parent` to it inside the circuit is a scalar multiplication on secp256k1, about ten times the cost of the HMAC. Showing `parent` instead lets the verifier do that multiplication. This is `Bip32`.
 
 With `parent` shown, a thief has to fix it first. That fixes `data` and the target `child - parent`, and what is left is to find a chain code that hits the target: a preimage of half the output of HMAC-SHA512.
 

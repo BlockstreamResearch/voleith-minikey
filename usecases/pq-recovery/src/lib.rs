@@ -4,8 +4,7 @@
 //!
 //! * [`Kind::Hash160`]: knowledge of `pk` with `RIPEMD160(SHA256(pk)) = h`;
 //! * [`Kind::Sha256`]: knowledge of `pk` with `SHA256(pk) = d`, RIPEMD-160 left to whoever checks;
-//! * [`Kind::Ripemd160`]: knowledge of `d` with `RIPEMD160(d) = h`;
-//! * [`Kind::PrivKey`]: knowledge of the private key `x` with `RIPEMD160(SHA256(x * G)) = h` ([`prove_privkey`]).
+//! * [`Kind::Ripemd160`]: knowledge of `d` with `RIPEMD160(d) = h`.
 //!
 //! For an output whose public key is already known, the secret is the chain code that derived it with BIP32
 //! ([`prove_bip32`]); see [`bip32`]. [`prove_master`] is an experiment on the first step of a derivation.
@@ -35,7 +34,6 @@ mod statement;
 pub use pubkey::Error;
 pub use statement::{Kind, Statement, Target};
 pub use voleith::{Params, Proof};
-pub use voleith_gadgets::secp256k1;
 pub use voleith_relations::bip32;
 
 use bip32::{ChildKey, HardenedKey};
@@ -57,24 +55,11 @@ pub fn witness_of(kind: Kind, pk: &[u8]) -> (Vec<u8>, usize) {
 ///
 /// Fails for a key of the wrong length or prefix. Panics if `p` is not [valid](Params::is_valid).
 pub fn prove(p: &Params, kind: Kind, pk: &[u8], msg: &[u8; 32]) -> Result<(Statement, Proof), Error> {
-    assert!(kind != Kind::PrivKey, "a proof from the private key is made by prove_privkey");
     assert!(matches!(kind, Kind::Hash160 | Kind::Sha256 | Kind::Ripemd160), "a proof for a derived key is made by prove_bip32");
     pubkey::check_format(pk)?;
     let (wit, len) = witness_of(kind, pk);
     let st = Statement { target: Target::of(kind, pk), msg: *msg, pk_len: len };
     Ok((st, voleith::prove(p, &st, &wit, msg)))
-}
-
-/// Proves in zero knowledge that the prover knows a private key `sk` (big-endian) whose public key, serialized
-/// compressed or not, has the HASH160 of the statement's target, bound to `msg`: [`Kind::PrivKey`].
-///
-/// The first call builds the tables of the scalar multiplication. Fails for a key that is zero, not below the
-/// group order, or one of the few just below it that the circuit leaves out: those whose top 127 bits are all
-/// ones. Panics if `p` is not [valid](Params::is_valid).
-pub fn prove_privkey(p: &Params, sk: &[u8; 32], compressed: bool, msg: &[u8; 32]) -> Result<(Statement, Proof), Error> {
-    let pk = secp256k1::public_key(sk, compressed).ok_or(Error::BadPrivateKey)?;
-    let st = Statement { target: Target::PrivKey(pubkey::hash160(&pk)), msg: *msg, pk_len: pk.len() };
-    Ok((st, voleith::prove(p, &st, sk, msg)))
 }
 
 /// Proves in zero knowledge that the prover knows the chain code under which BIP32 derives a child key from the
