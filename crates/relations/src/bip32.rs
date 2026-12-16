@@ -391,6 +391,10 @@ pub struct Bip32MasterDigest {
 impl Relation for Bip32MasterDigest {
     type Witness = [u8];
     const DOMAIN: &'static [u8] = b"voleith bip32-master-digest v1";
+    /// The middle of the circuit is about round 40 of the SHA-512 compression on the secret inner digest.
+    fn witness_labels(&self) -> bool {
+        true
+    }
     fn public_inputs(&self) -> Vec<u8> {
         self.master.to_vec()
     }

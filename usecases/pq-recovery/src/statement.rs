@@ -218,6 +218,11 @@ impl Relation for Statement {
         (self.shows_len() || self.pk_len == 0) && with_relation!(self, r => r.is_valid())
     }
 
+    /// Those of the relation: only the master digest takes its labels from the witness.
+    fn witness_labels(&self) -> bool {
+        with_relation!(self, r => r.witness_labels())
+    }
+
     fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, witness: Option<&[u8]>) {
         with_relation!(self, r => r.synthesize(ctx, witness))
     }

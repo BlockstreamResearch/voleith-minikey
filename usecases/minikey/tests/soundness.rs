@@ -355,6 +355,39 @@ fn tampered_label_rows_are_rejected() {
     }
 }
 
+/// The minikey relation with 128 dedicated label rows instead of witness rows.
+struct Dedicated(Sha256Preimage);
+impl Relation for Dedicated {
+    type Witness = [u8];
+    const DOMAIN: &'static [u8] = Sha256Preimage::DOMAIN;
+    fn public_inputs(&self) -> Vec<u8> { self.0.public_inputs() }
+    fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, w: Option<&[u8]>) { self.0.synthesize(ctx, w) }
+}
+
+/// With CRT, the labels are 128 witness rows from the middle of the circuit, which saves 128 corrected rows;
+/// a relation that does not allow it gets dedicated rows before the witness, and both prove and verify.
+#[test]
+fn witness_and_dedicated_labels() {
+    let rel = Sha256Preimage { len: 30, digest: sk_of(WIKI) };
+    for p in [Params::FAST, Params::with_tau(6).unwrap(), Params { dmax: 6, ..Params::FAST }] {
+        let (own, ded) = (voleith::layout(&p, &rel), voleith::layout(&p, &Dedicated(rel)));
+        assert_eq!((own.w0, own.nc), (0, own.l));
+        assert!(own.lab + 128 > own.l / 2 && own.lab + 128 <= own.l && own.lab % 128 == 0);
+        assert_eq!((ded.w0, ded.lab, ded.nc), (128, 0, own.nc + 128));
+        let msg = [4u8; 32];
+        let pf = voleith::prove(&p, &Dedicated(rel), WIKI, &msg);
+        assert!(voleith::verify(&p, &Dedicated(rel), &msg, &pf));
+        let mut q = pf.clone();
+        q.corrections[2][1] ^= 1 << 3;
+        assert!(!voleith::verify(&p, &Dedicated(rel), &msg, &q), "tampered dedicated label row accepted");
+        // The two layouts are different proofs.
+        assert!(!voleith::verify(&p, &rel, &msg, &pf));
+    }
+    // Without CRT there are no labels.
+    let p = Params { crt: false, ..Params::FAST };
+    assert_eq!(voleith::layout(&p, &rel).nc, voleith::layout(&p, &Dedicated(rel)).nc);
+}
+
 #[test]
 fn tampered_vole_check_without_crt_is_rejected() {
     let p = Params { crt: false, ..Params::FAST };
