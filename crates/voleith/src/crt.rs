@@ -11,6 +11,7 @@
 //! The extra places are the spec's portfolio for lambda = 128 (312 gates). The recombination
 //! matrices are found by solving the identity above, so no interpolation code is needed.
 use crate::gf::F;
+use crate::rows::{Lift, Tables};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -29,8 +30,8 @@ pub struct Crt {
     mtree: u128,
     /// Column `j`: the lift of `Delta'` bit `j`.
     wcrt: Vec<u128>,
-    /// The lift of each byte value at each byte position of `Delta'`.
-    lift_tab: Vec<[u128; 256]>,
+    /// The lift, as a linear map of `Delta'`.
+    lift: Lift,
     /// Gate `e` multiplies `<f[e], u>` by `<g[e], Delta'>`.
     f: Vec<u128>,
     g: Vec<u128>,
@@ -96,17 +97,8 @@ impl Crt {
             .map(|&(_, gh)| (0..n_delta).fold(0, |acc, j| acc | (((gh & wcrt[j]).count_ones() as u128 & 1) << j)))
             .collect();
 
-        let lift_tab = wcrt
-            .chunks(8)
-            .map(|cols| {
-                let mut t = [0u128; 256];
-                for (x, e) in t.iter_mut().enumerate() {
-                    *e = cols.iter().enumerate().filter(|(b, _)| (x >> b) & 1 == 1).fold(0, |a, (_, c)| a ^ c);
-                }
-                t
-            })
-            .collect();
-        let mut crt = Crt { n_delta, degs, moduli, mtree, wcrt, lift_tab, f, g, w_tree: vec![], w_gate: vec![] };
+        let lift = Lift::new(&wcrt);
+        let mut crt = Crt { n_delta, degs, moduli, mtree, wcrt, lift, f, g, w_tree: vec![], w_gate: vec![] };
         crt.solve();
         Some(crt)
     }
@@ -117,7 +109,12 @@ impl Crt {
 
     /// `Delta` from its residue bits `Delta'`.
     pub fn lift(&self, dp: u128) -> u128 {
-        self.lift_tab.iter().enumerate().fold(0, |r, (i, t)| r ^ t[(dp >> (8 * i)) as usize & 0xff])
+        self.lift.apply(dp)
+    }
+
+    /// The lift as a map of rows.
+    pub fn lift_map(&self) -> &Lift {
+        &self.lift
     }
 
     /// Rows per mask block: the largest vector degree.
@@ -143,9 +140,11 @@ impl Crt {
         out
     }
 
-    /// Free-XOR label of gate `e`: the sum of the label columns its right form selects.
-    pub fn label(&self, e: usize, cols: &[u128]) -> u128 {
-        cols.iter().enumerate().filter(|(j, _)| (self.g[e] >> j) & 1 == 1).fold(0, |a, (_, c)| a ^ c)
+    /// Free-XOR labels of the gates: for gate `e`, the sum of the label columns `cols` (one per `Delta'` bit) that
+    /// its right form selects.
+    pub fn labels(&self, cols: &[u128]) -> Vec<u128> {
+        let t = Tables::new(cols);
+        self.g.iter().map(|&g| t.apply(g)).collect()
     }
 
     /// `f_e(u)`, the left input of gate `e`.
@@ -186,11 +185,10 @@ impl Crt {
     pub fn combine(&self, tree: u128, gates: &[u64]) -> u128 {
         let mut r = 0u128;
         for (i, (wt, wg)) in self.w_tree.iter().zip(&self.w_gate).enumerate() {
-            let mut p = (wt & tree).count_ones();
-            for (a, b) in wg.iter().zip(gates) {
-                p += (a & b).count_ones();
-            }
-            r |= ((p & 1) as u128) << i;
+            // The parity of all the products: one count of their XOR.
+            let t = wt & tree;
+            let p = wg.iter().zip(gates).fold(t as u64 ^ (t >> 64) as u64, |p, (a, b)| p ^ (a & b));
+            r |= ((p.count_ones() & 1) as u128) << i;
         }
         r
     }

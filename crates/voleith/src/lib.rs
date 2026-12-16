@@ -15,8 +15,12 @@ pub mod backends;
 pub mod crt;
 #[doc(hidden)]
 pub mod gf;
+mod hash;
+mod prg;
 mod proof;
 mod relation;
+#[doc(hidden)]
+pub mod rows;
 mod transcript;
 #[doc(hidden)]
 pub mod vole;
@@ -30,7 +34,6 @@ use gf::F;
 use rand::{Rng, RngExt};
 use rayon::prelude::*;
 use transcript::Transcript;
-use voleith_gadgets::Ctx;
 use vole::*;
 use vole_check::*;
 
@@ -152,15 +155,14 @@ pub struct Layout {
 /// whether every constraint holds.
 #[doc(hidden)]
 pub fn witness<R: Relation>(p: &Params, rel: &R, witness: Option<&R::Witness>) -> (Vec<bool>, usize, bool) {
-    let mut ctx = Ctx::new(WitnessCore { w: vec![], n_constraints: 0, ok: true }, p.dmax);
-    rel.synthesize(&mut ctx, witness);
-    (ctx.core.w, ctx.core.n_constraints, ctx.core.ok)
+    let v = backends::values(rel, p.dmax, witness);
+    (v.w, v.n_constraints, v.ok)
 }
 
 #[doc(hidden)]
 pub fn layout<R: Relation>(p: &Params, rel: &R) -> Layout {
-    let (w, n_constraints, _) = witness(p, rel, None);
-    layout_from(p, w.len(), n_constraints)
+    let c = Circuit::get(rel, p.dmax, false);
+    layout_from(p, c.n_bits, c.n_constraints)
 }
 
 fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
@@ -214,22 +216,14 @@ fn mask_elem(rows: &[u128], at: usize) -> F {
     acc
 }
 
-/// FAEST v3's H5: hashes the label of gate `e`; bit `m` serves mask `m`.
-fn h5(iv: &Iv, e: usize, label: u128) -> u32 {
-    let mut h = blake3::Hasher::new();
-    h.update(b"h5");
-    h.update(iv);
-    h.update(&(e as u32).to_le_bytes());
-    h.update(&label.to_le_bytes());
-    u32::from_le_bytes(h.finalize().as_bytes()[..4].try_into().unwrap())
-}
-
 /// The free-XOR label columns: rows `lab..lab + 128` of each `Delta'` column.
 fn label_cols(cols: &[Vec<u64>], lay: &Layout, n: usize) -> Vec<u128> {
-    cols[..n].iter().map(|c| chunks(c, lay.lab, lay.lab + 128)[0]).collect()
+    let w = lay.lab / 64;
+    cols[..n].iter().map(|c| c[w] as u128 | (c[w + 1] as u128) << 64).collect()
 }
 
-/// The Delta challenge for grinding counter `ctr`: one short keyed hash, since grinding computes many.
+/// The Delta challenge for grinding counter `ctr`: one short keyed hash, since grinding computes many
+/// (see [`hash::delta_challenges`]).
 fn delta_challenge(key: &[u8; 32], ctr: u32) -> u128 {
     u128::from_le_bytes(blake3::keyed_hash(key, &ctr.to_le_bytes()).as_bytes()[..16].try_into().unwrap())
 }
@@ -239,11 +233,10 @@ fn ground(p: &Params, delta: u128) -> bool {
     p.w_grind == 0 || delta >> (128 - p.w_grind) == 0
 }
 
-/// With CRT, maps each VOLE row (one bit per Delta' bit) to its field element.
-fn lift_rows(p: &Params, rows: &mut [u128]) {
-    if let Some(c) = p.crt_tables() {
-        rows.iter_mut().for_each(|r| *r = c.lift(*r));
-    }
+/// The VOLE rows from the columns. With CRT, rows below `lay.nc` (one bit per Delta' bit) become their field elements.
+fn vole_rows(p: &Params, cols: &[Vec<u64>], lay: &Layout) -> Vec<u128> {
+    let crt = p.crt_tables();
+    rows::columns_to_rows(cols, 64 * lay.nw, crt.as_ref().map(|c| (c.lift_map(), lay.nc)))
 }
 
 /// Pads the VOLE columns with `w_grind` zero columns: the bits of Delta that grinding fixes to zero.
@@ -266,52 +259,29 @@ fn deltas(bavc: &Bavc, delta: u128) -> Vec<usize> {
 
 /// Independent random coefficients for the constraints. Powers of one challenge would let a false
 /// constraint pass with probability n / 2^128; a random linear combination keeps it at 2^-128.
-fn quicksilver_coeffs(tr: &mut Transcript) -> Coeffs {
-    Coeffs::new(tr.challenge_stream(b"quicksilver"))
+fn quicksilver_coeffs(tr: &mut Transcript, n: usize) -> Vec<F> {
+    coeffs(tr.challenge_stream(b"quicksilver"), n)
 }
 
-/// Runs the prover's side of the constraint check: the `dmax` QuickSilver coefficients.
-/// The prover backend reads the committed bits from `w`, so the relation needs no witness here.
-fn constraint_sums<const N: usize, R: Relation>(p: &Params, rel: &R, w: &[bool], v: &[u128], r: Coeffs) -> Vec<F> {
-    let core = ProverCore::<N> { w, v, next: 0, dmax: p.dmax, r, acc: [F::ZERO; N] };
-    let mut ctx = Ctx::new(core, p.dmax);
-    rel.synthesize(&mut ctx, None);
-    ctx.core.acc[..p.dmax].to_vec()
+/// The prover's VOLE, its masks and its consistency check, all before the witness enters.
+struct Vole {
+    corrections: Vec<Vec<u64>>,
+    cmult: Vec<Vec<u64>>,
+    /// The random bits of the VOLE, and its rows.
+    u: Vec<u64>,
+    rows: Vec<u128>,
+    /// The field masks and their tags.
+    ustar: Vec<F>,
+    vstar: Vec<F>,
+    u_tilde: Vec<u128>,
+    h_v: [u8; 32],
 }
 
-/// Proves in zero knowledge that the prover knows `witness` satisfying `rel`, bound to `msg`.
-///
-/// Panics if `p` or `rel` is not valid, or if `witness` does not satisfy `rel`.
-pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
-    assert!(p.is_valid(), "unsupported parameters {p:?}");
-    assert!(rel.is_valid(), "unsupported relation instance");
-    let (w, nc, ok) = self::witness(p, rel, Some(witness));
-    assert!(ok, "the witness does not satisfy the relation");
-    prove_with(p, rel, msg, w, nc)
-}
-
-/// Runs the prover on an arbitrary assignment of the committed bits, satisfying or not.
-/// For soundness tests only: the verifier must reject anything it produces from a bad
-/// assignment.
-#[doc(hidden)]
-pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
-    let nc = witness(p, rel, None).1;
-    prove_with(p, rel, msg, w, nc)
-}
-
-fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc: usize) -> Proof {
-    let lay = layout_from(p, w.len(), nc);
+/// Steps 1 and 2 of the prover; `tops` are random top bits for the masks with CRT.
+fn commit_vole(p: &Params, lay: &Layout, root: &[u8; 16], iv: &Iv, tops: &[u128], tr: &mut Transcript) -> Vole {
     let bavc = p.bavc();
-    let mut rng = rand::rng();
-    let mut iv_pre = [0u8; 16];
-    rng.fill_bytes(&mut iv_pre);
-    let mut root = [0u8; 16];
-    rng.fill_bytes(&mut root);
-    let mut tr = Transcript::new(p, rel, msg, &iv_pre);
-    let iv = tr.iv();
-
     // 1. One GGM tree, walked once: leaf commitments and small VOLEs.
-    let (h_com, sums) = bavc.sums(&bavc.top(Some(root), &iv, None), &iv, lay.nw, None, &[]);
+    let (h_com, sums) = bavc.sums(&bavc.top(Some(*root), iv, None), iv, lay.nw, None, &[]);
     let (us, mut cols): (Vec<Vec<u64>>, Vec<Vec<u64>>) = {
         let (us, cols): (Vec<_>, Vec<_>) = sums.into_iter().map(|s| (s.u, s.cols)).unzip();
         (us, cols.into_iter().flatten().collect())
@@ -328,8 +298,7 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
         .collect();
     pad_columns(&mut cols, lay.nw);
     // The rows that all vectors agree on become field elements; with CRT, the mask rows after them stay as they are.
-    let mut rows = columns_to_rows(&cols, 64 * lay.nw);
-    lift_rows(p, &mut rows[..lay.nc]);
+    let rows = vole_rows(p, &cols, &lay);
     let nm = p.dmax - 1;
 
     // Field masks: dmax - 1 for QuickSilver, then four for the VOLE check with CRT.
@@ -347,18 +316,16 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
                         }
                         s += d;
                     }
-                    c.mask(ulow, rng.random::<u128>() & ((1 << p.w_grind) - 1))
+                    c.mask(ulow, tops[m] & ((1 << p.w_grind) - 1))
                 })
                 .collect();
             // AND gates: each label pair hashes to one share and one correction bit per mask.
-            let a = label_cols(&cols, &lay, c.n_delta);
             let lab_u = chunks(&u, lay.lab, lay.lab + 128)[0];
-            let h: Vec<(u32, u32)> = (0..c.nmult())
-                .map(|e| {
-                    let l0 = c.label(e, &a);
-                    (h5(&iv, e, l0), h5(&iv, e, l0 ^ lab_u))
-                })
-                .collect();
+            let labels = c.labels(&label_cols(&cols, lay, c.n_delta));
+            let gates: Vec<(u32, u128)> = (0..).zip(labels).flat_map(|(e, l)| [(e, l), (e, l ^ lab_u)]).collect();
+            let mut h = vec![0u32; gates.len()];
+            hash::mask_hashes(iv, &gates, &mut h);
+            let h: Vec<(u32, u32)> = h.chunks(2).map(|h| (h[0], h[1])).collect();
             let words = c.nmult().div_ceil(64);
             let (mut vbar, mut cm) = (vec![], vec![]);
             for (m, &um) in ubar.iter().enumerate() {
@@ -382,54 +349,95 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
     };
 
     tr.absorb(&h_com);
-    for c in corrections.iter().chain(&cmult) {
-        tr.absorb_words(c);
-    }
+    tr.absorb_words(&corrections.iter().chain(&cmult).flatten().copied().collect::<Vec<_>>());
 
     // 2. VOLE consistency check.
     let (u_tilde, h_v) = if p.crt {
         // Over the field: the committed bits, the labels and the QuickSilver masks, hidden by four more masks.
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let bits = (lay.w0..lay.w0 + lay.l).chain(lay.lab..lay.lab + 128);
-        let ut = kos_hash(&key, bits.clone().map(|j| F::from_bit(bit(&u, j))).chain(ustar[..nm].iter().copied()),
+        let (bits, labs) = (lay.w0..lay.w0 + lay.l, lay.lab..lay.lab + 128);
+        let (us, vs): (Vec<u128>, Vec<u128>) = ustar[..nm].iter().zip(&vstar[..nm]).map(|(a, b)| (a.0, b.0)).unzip();
+        let ut = kos_hash(&key, &[Part::Bits(&u, bits.clone()), Part::Bits(&u, labs.clone()), Part::Elems(&us)],
             std::array::from_fn(|m| ustar[nm + m]));
-        let vt = kos_hash(&key, bits.map(|j| F(rows[j])).chain(vstar[..nm].iter().copied()),
+        let vt = kos_hash(&key, &[Part::Elems(&rows[bits]), Part::Elems(&rows[labs]), Part::Elems(&vs)],
             std::array::from_fn(|m| vstar[nm + m]));
         (ut.iter().map(|x| x.0).collect::<Vec<_>>(), hash_vtilde(&vt.map(|x| x.0)))
     } else {
         // Over GF(2), column by column.
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
-        let vt: Vec<u128> = cols.iter().flat_map(|c| vole_hash(c, &lay, &key)).collect();
-        (vole_hash(&u, &lay, &key).to_vec(), hash_vtilde(&vt))
+        let mut h = vole_hashes(&cols.iter().chain([&u]).map(|c| &c[..]).collect::<Vec<_>>(), lay, &key);
+        let uh = h.pop().unwrap();
+        (uh.to_vec(), hash_vtilde(h.as_flattened()))
     };
 
-    // 3. Witness correction.
-    let mut d = vec![0u64; lay.l.div_ceil(64)];
-    for (j, &b) in w.iter().enumerate() {
-        if b ^ bit(&u, lay.w0 + j) {
-            d[j / 64] |= 1 << (j % 64);
-        }
-    }
+    Vole { corrections, cmult, u, rows, ustar, vstar, u_tilde, h_v }
+}
+
+/// Proves in zero knowledge that the prover knows `witness` satisfying `rel`, bound to `msg`.
+///
+/// Panics if `p` or `rel` is not valid, or if `witness` does not satisfy `rel`.
+pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 32]) -> Proof {
+    assert!(p.is_valid(), "unsupported parameters {p:?}");
+    assert!(rel.is_valid(), "unsupported relation instance");
+    let (circuit, built) = Circuit::get_with(rel, p.dmax, Some(witness), true);
+    prove_with(p, rel, &circuit, msg, || {
+        let (w, ok) = built.unwrap_or_else(|| {
+            let v = backends::values(rel, p.dmax, Some(witness));
+            (v.w, v.ok)
+        });
+        assert!(ok, "the witness does not satisfy the relation");
+        w
+    })
+}
+
+/// Runs the prover on an arbitrary assignment of the committed bits, satisfying or not.
+/// For soundness tests only: the verifier must reject anything it produces from a bad
+/// assignment.
+#[doc(hidden)]
+pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
+    let circuit = Circuit::get(rel, p.dmax, true);
+    assert_eq!(w.len(), circuit.n_bits, "one value per committed bit");
+    prove_with(p, rel, &circuit, msg, || w)
+}
+
+/// The prover, given the pass that gives the committed bits: it runs on this thread while the pool builds
+/// the VOLE, which does not need them.
+fn prove_with<R: Relation>(p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32], w: impl FnOnce() -> Vec<bool>) -> Proof {
+    let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
+    let bavc = p.bavc();
+    let mut rng = rand::rng();
+    let mut iv_pre = [0u8; 16];
+    rng.fill_bytes(&mut iv_pre);
+    let mut root = [0u8; 16];
+    rng.fill_bytes(&mut root);
+    let mut tr = Transcript::new(p, rel, msg, &iv_pre);
+    let iv = tr.iv();
+
+    // 1-2. Everything before the witness correction, on the pool, while this thread runs the witness pass.
+    // The masks' random top bits are drawn here, as the generator stays on this thread.
+    let tops: Vec<u128> = (0..p.dmax + 3).map(|_| rng.random()).collect();
+    let mut vole = None;
+    let w = rayon::in_place_scope(|s| {
+        s.spawn(|_| vole = Some(commit_vole(p, &lay, &root, &iv, &tops, &mut tr)));
+        w()
+    });
+    let Vole { corrections, cmult, u, rows, ustar, vstar, u_tilde, h_v } = vole.expect("the VOLE");
+    let nm = p.dmax - 1;
+
+    // 3. Witness correction, a word at a time (the witness rows start at a word).
+    debug_assert!(lay.w0.is_multiple_of(64));
+    let mut d: Vec<u64> =
+        w.chunks(64).zip(&u[lay.w0 / 64..]).map(|(c, u)| c.iter().rev().fold(0, |a, &b| a << 1 | b as u64) ^ u).collect();
+    clear_tail(&mut d, lay.l);
     for x in &u_tilde {
         tr.absorb(&x.to_le_bytes());
     }
     tr.absorb(&h_v);
     tr.absorb_words(&d);
-    let r = quicksilver_coeffs(&mut tr);
-    drop(cols);
+    let r = quicksilver_coeffs(&mut tr, circuit.n_constraints);
 
     // 4. Constraint check.
-    // Wires sized for degree 6 unless the budget needs more: copying them is most of the cost.
-    let acc = {
-        // Wires are polynomials of fixed size: the smallest that holds the degree budget.
-        let v = &rows[lay.w0..lay.w0 + lay.l];
-        match p.dmax {
-            ..=6 => constraint_sums::<7, R>(p, rel, &w, v, r),
-            7..=10 => constraint_sums::<11, R>(p, rel, &w, v, r),
-            11..=16 => constraint_sums::<17, R>(p, rel, &w, v, r),
-            _ => constraint_sums::<{ DMAX + 1 }, R>(p, rel, &w, v, r),
-        }
-    };
+    let acc = circuit.prove(rel, &w, &rows[lay.w0..lay.w0 + lay.l], &r);
     drop(rows);
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
@@ -443,27 +451,30 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>, nc
         tr.absorb(&a.0.to_le_bytes());
     }
     // Grind until Delta has w_grind zero top bits and an opening of at most t_open seeds.
-    // Batches of counters are tried in parallel; the first hit in counter order wins, as in a serial loop.
-    // A few hundred hashes are not worth waking the other threads.
-    let batch = 1u64 << p.w_grind.clamp(6, 16);
+    // The hashes are computed 64 at a time, and the first hit in counter order wins, as in a serial loop.
+    // The first 2^10 counters run on this thread, as a few hundred hashes are not worth waking the others;
+    // then batches go to the pool, each twice the last, up to 2^16 counters, so that little work is wasted.
+    const RUN: u64 = 64;
     let key = tr.delta_key();
-    let hit = |c: u64| {
-        let d = delta_challenge(&key, c as u32);
-        (ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).then_some((c as u32, d))
+    let hit = |lo: u64| {
+        let mut d = [0u128; RUN as usize];
+        hash::delta_challenges(&key, lo as u32, &mut d);
+        (lo..).zip(d).find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).map(|(c, d)| (c as u32, d))
     };
-    let (ctr, delta) = (0..1u64 << 32)
-        .step_by(batch as usize)
-        .find_map(|lo| {
-            let mut range = lo..(lo + batch).min(1 << 32);
-            if p.w_grind <= 8 { range.find_map(hit) } else { range.into_par_iter().filter_map(hit).find_first(|_| true) }
-        })
-        .expect("grinding exhausted the counter");
+    let mut found = (0..1 << 10).step_by(RUN as usize).find_map(hit);
+    let (mut lo, mut batch) = (1u64 << 10, 1u64 << 10);
+    while found.is_none() && lo < 1 << 32 {
+        found = (0..batch / RUN).into_par_iter().map(|r| lo + r * RUN).filter_map(hit).find_first(|_| true);
+        lo += batch;
+        batch = (2 * batch).min(1 << 16);
+    }
+    let (ctr, delta) = found.expect("grinding exhausted the counter");
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);
-    let mut nodes = bavc.open(&root, &iv, &ds);
+    let (mut nodes, hidden) = bavc.open(&root, &iv, &ds);
     nodes.resize(p.t_open, [0u8; 16]);
-    let hidden_coms = (0..p.tau).map(|i| leaf_com(&iv, i, ds[i], &bavc.node_seed(&root, &iv, bavc.pos(i, ds[i])))).collect();
+    let hidden_coms = hidden.iter().enumerate().map(|(i, s)| leaf_com(&iv, i, ds[i], s)).collect();
     let a_tilde = a_tilde[1..].to_vec();
     let nmult = p.crt_tables().map_or(0, |c| c.nmult());
     Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) }
@@ -474,7 +485,8 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     if !p.is_valid() || !rel.is_valid() {
         return false;
     }
-    let lay = layout(p, rel);
+    let circuit = Circuit::get(rel, p.dmax, true);
+    let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
     if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
@@ -518,11 +530,8 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     pad_columns(&mut cols, lay.nw);
 
     tr.absorb(&h_com);
-    for c in pf.corrections.iter().chain(&pf.cmult) {
-        tr.absorb_words(c);
-    }
-    let mut rows = columns_to_rows(&cols, 64 * lay.nw);
-    lift_rows(p, &mut rows[..lay.nc]);
+    tr.absorb_words(&pf.corrections.iter().chain(&pf.cmult).flatten().copied().collect::<Vec<_>>());
+    let rows = vole_rows(p, &cols, &lay);
     let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
     let nm = p.dmax - 1;
 
@@ -532,8 +541,10 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
             if pf.cmult.iter().any(|r| r.len() != c.nmult().div_ceil(64)) {
                 return false;
             }
-            let a = label_cols(&cols, &lay, c.n_delta);
-            let h: Vec<(u32, bool)> = (0..c.nmult()).map(|e| (h5(&iv, e, c.label(e, &a)), c.right(e, delta))).collect();
+            let gates: Vec<(u32, u128)> = (0..).zip(c.labels(&label_cols(&cols, &lay, c.n_delta))).collect();
+            let mut he = vec![0u32; gates.len()];
+            hash::mask_hashes(&iv, &gates, &mut he);
+            let h: Vec<(u32, bool)> = he.into_iter().enumerate().map(|(e, he)| (he, c.right(e, delta))).collect();
             (0..nm + 4)
                 .map(|m| {
                     let mut gq = vec![0u64; c.nmult().div_ceil(64)];
@@ -552,32 +563,28 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     // VOLE consistency check: the verifier rebuilds the prover's tags from its keys and u_tilde.
     let h_v = if p.crt {
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let x0 = (lay.w0..lay.w0 + lay.l).chain(lay.lab..lay.lab + 128).map(|j| F(rows[j])).chain(qstar[..nm].iter().copied());
-        let qt = kos_hash(&key, x0, std::array::from_fn(|m| qstar[nm + m]));
+        let qs: Vec<u128> = qstar[..nm].iter().map(|q| q.0).collect();
+        let x0 = [Part::Elems(&rows[lay.w0..lay.w0 + lay.l]), Part::Elems(&rows[lay.lab..lay.lab + 128]), Part::Elems(&qs)];
+        let qt = kos_hash(&key, &x0, std::array::from_fn(|m| qstar[nm + m]));
         hash_vtilde(&std::array::from_fn::<u128, 4, _>(|j| (qt[j] + F(pf.u_tilde[j]) * dl).0))
     } else {
         let key = VoleHashKey::new(&tr.challenge(b"vole-hash", 6));
         // Column by column, shifted by u_tilde where Delta has a 1.
-        let vt: Vec<u128> = cols
-            .iter()
-            .enumerate()
-            .flat_map(|(gb, c)| {
-                let mut h = vole_hash(c, &lay, &key);
-                if (delta >> gb) & 1 == 1 {
-                    h[0] ^= pf.u_tilde[0];
-                    h[1] ^= pf.u_tilde[1];
-                }
-                h
-            })
-            .collect();
-        hash_vtilde(&vt)
+        let mut vt = vole_hashes(&cols.iter().map(|c| &c[..]).collect::<Vec<_>>(), &lay, &key);
+        for (gb, h) in vt.iter_mut().enumerate() {
+            if (delta >> gb) & 1 == 1 {
+                h[0] ^= pf.u_tilde[0];
+                h[1] ^= pf.u_tilde[1];
+            }
+        }
+        hash_vtilde(vt.as_flattened())
     };
     for x in &pf.u_tilde {
         tr.absorb(&x.to_le_bytes());
     }
     tr.absorb(&h_v);
     tr.absorb_words(&pf.d);
-    let r = quicksilver_coeffs(&mut tr);
+    let r = quicksilver_coeffs(&mut tr, circuit.n_constraints);
     drop(cols);
 
     // Constraint check: recompute the coefficient a_0 that makes the identity hold.
@@ -585,13 +592,9 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     for i in 1..=DMAX {
         delta_pow[i] = delta_pow[i - 1] * dl;
     }
-    let core = VerifierCore { q: &rows[lay.w0..lay.w0 + lay.l], d: &pf.d, next: 0, dmax: p.dmax, r, delta_pow, acc: F::ZERO, failed: false };
-    let mut ctx = Ctx::new(core, p.dmax);
-    rel.synthesize(&mut ctx, None);
-    if ctx.core.failed {
+    let Some(mut a0) = circuit.verify(rel, &rows[lay.w0..lay.w0 + lay.l], &pf.d, &delta_pow, &r) else {
         return false;
-    }
-    let mut a0 = ctx.core.acc;
+    };
     for (&dp, &qm) in delta_pow.iter().zip(&qstar[..nm]) {
         a0 += dp * qm;
     }

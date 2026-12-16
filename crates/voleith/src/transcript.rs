@@ -18,10 +18,10 @@ impl Transcript {
     pub(crate) fn absorb(&mut self, b: &[u8]) {
         self.0.update(b);
     }
+    /// The words in little-endian order, as one input: BLAKE3 is the same however the input is split.
     pub(crate) fn absorb_words(&mut self, w: &[u64]) {
-        for x in w {
-            self.0.update(&x.to_le_bytes());
-        }
+        let bytes: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.0.update(&bytes);
     }
     /// The PRG's IV: a hash of `iv_pre` and of the statement, so that no two statements share one.
     pub(crate) fn iv(&self) -> Iv {

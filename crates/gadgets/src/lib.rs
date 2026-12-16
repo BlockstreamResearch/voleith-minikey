@@ -60,22 +60,34 @@ impl<P, const N: usize> Copy for Out<'_, P, N> {}
 /// A word of 64 bits, least significant first, for SHA-512.
 pub type Word64<P> = [Bit<P>; 64];
 
+/// Most words in one carry-save tree.
+const MAX_WORDS: usize = 16;
+
 /// A carry-save tree for one column of a multi-operand sum, the same in every column.
 ///
 /// Bits are numbered: the `n` operand bits, the `n - 1` carries from the column below, then the sum bit of each
 /// full adder. Full adder `j` sends its carry to carry slot `j` of the next column; the last three bits (`fin`)
-/// give the output bit and the last carry.
-#[derive(Clone, PartialEq, Eq)]
+/// give the output bit and the last carry. A tree of `n` words has `n - 2` full adders.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Plan {
-    fas: Vec<[u8; 3]>,
+    fas: [[u8; 3]; MAX_WORDS - 2],
+    nfa: u8,
     fin: [u8; 3],
 }
+impl Plan {
+    fn fas(&self) -> &[[u8; 3]] {
+        &self.fas[..self.nfa as usize]
+    }
+}
+
+/// What a plan is looked up by: the operand degrees, their number and the output degree.
+type PlanKey = ([u8; MAX_WORDS], u8, u8);
 
 pub struct Ctx<C: Core> {
     pub core: C,
     pub dmax: usize,
-    /// Plans found so far, by operand degrees and output degree.
-    plans: Vec<(Vec<u8>, u8, Option<Plan>)>,
+    /// Plans found so far.
+    plans: Vec<(PlanKey, Option<Plan>)>,
 }
 
 impl<C: Core> Ctx<C> {
@@ -115,15 +127,15 @@ impl<C: Core> Ctx<C> {
         match (a, b) {
             (Bit::C(false), _) | (_, Bit::C(false)) => Bit::C(false),
             (Bit::C(true), x) | (x, Bit::C(true)) => x.clone(),
-            _ => {
-                let (mut a, mut b) = (a.clone(), b.clone());
-                while self.deg(&a) + self.deg(&b) > self.dmax {
-                    if self.deg(&a) >= self.deg(&b) { a = self.commit(&a) } else { b = self.commit(&b) }
+            (Bit::V(p), Bit::V(q)) => {
+                if self.core.deg(p) + self.core.deg(q) <= self.dmax {
+                    return Bit::V(self.core.mul(p, q));
                 }
-                match (&a, &b) {
-                    (Bit::V(p), Bit::V(q)) => Bit::V(self.core.mul(p, q)),
-                    _ => unreachable!(),
+                let (mut p, mut q) = (p.clone(), q.clone());
+                while self.core.deg(&p) + self.core.deg(&q) > self.dmax {
+                    if self.core.deg(&p) >= self.core.deg(&q) { p = self.core.commit(&p) } else { q = self.core.commit(&q) }
                 }
+                Bit::V(self.core.mul(&p, &q))
             }
         }
     }
@@ -182,10 +194,14 @@ impl<C: Core> Ctx<C> {
         })
     }
 
-    /// The three bits sorted by degree.
+    /// The three bits sorted by degree, stably.
     fn by_degree<'a>(&self, b: [&'a Bit<C::P>; 3]) -> [&'a Bit<C::P>; 3] {
         let mut b = b;
-        b.sort_by_key(|x| self.deg(x));
+        for i in [0, 1, 0] {
+            if self.deg(b[i]) > self.deg(b[i + 1]) {
+                b.swap(i, i + 1);
+            }
+        }
         b
     }
 
@@ -201,10 +217,13 @@ impl<C: Core> Ctx<C> {
     /// would exceed the degree budget. Full adders take the bits of lowest degree first; the degrees of one column
     /// are iterated until plan and carries settle, so every column can use the same plan.
     pub(crate) fn plan(&mut self, degs: &[u8], dz: u8) -> Option<Plan> {
-        if let Some((_, _, p)) = self.plans.iter().find(|(d, z, _)| d == degs && *z == dz) {
-            return p.clone();
-        }
         let n = degs.len();
+        assert!(n <= MAX_WORDS, "a sum of more than {MAX_WORDS} words");
+        let mut key: PlanKey = ([0; MAX_WORDS], n as u8, dz);
+        key.0[..n].copy_from_slice(degs);
+        if let Some((_, p)) = self.plans.iter().find(|(k, _)| *k == key) {
+            return *p;
+        }
         let mut carries = vec![0u8; n - 1];
         let mut prev: Option<Plan> = None;
         let mut found = None;
@@ -227,14 +246,15 @@ impl<C: Core> Ctx<C> {
             if next.iter().any(|&x| x as usize > self.dmax) {
                 break;
             }
-            let p = Plan { fas, fin: [avail[0], avail[1], avail[2]] };
+            let mut p = Plan { fas: [[0; 3]; MAX_WORDS - 2], nfa: fas.len() as u8, fin: [avail[0], avail[1], avail[2]] };
+            p.fas[..fas.len()].copy_from_slice(&fas);
             if next == carries && prev.as_ref() == Some(&p) {
                 found = Some(p);
                 break;
             }
             (carries, prev) = (next, Some(p));
         }
-        self.plans.push((degs.to_vec(), dz, found.clone()));
+        self.plans.push((key, found));
         found
     }
 
@@ -252,9 +272,8 @@ impl<C: Core> Ctx<C> {
             own[n - 2] = Bit::C(true);
         }
         let mut carries: Vec<Bit<C::P>> = Vec::with_capacity(n);
-        let mut out: Vec<Bit<C::P>> = Vec::with_capacity(N);
-        for i in 0..N {
-            for f in &plan.fas {
+        std::array::from_fn(|i| {
+            for f in plan.fas() {
                 let [x, y, w] = f.map(|j| if (j as usize) < n { &ops[j as usize][i] } else { &own[j as usize - n] });
                 let xy = self.xor(x, y);
                 let s = self.xor(&xy, w);
@@ -279,11 +298,10 @@ impl<C: Core> Ctx<C> {
                 };
                 carries.push(c);
             }
-            out.push(z);
             own.clear();
             own.append(&mut carries);
-        }
-        out.try_into().ok().unwrap()
+            z
+        })
     }
 
     /// Bit `i` of a sum whose column XORs to `s`: committed, or checked against `out` and replaced by it.
