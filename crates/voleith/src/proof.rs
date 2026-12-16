@@ -2,7 +2,7 @@
 use crate::gf::F;
 use crate::vole::{Com, Seed};
 use crate::vole_check::VOLE_CHECK_BITS;
-use crate::{deltas, layout, Layout, Params, Relation};
+use crate::{Layout, Params, Relation, deltas, layout};
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
 /// [`Proof::from_bytes`] to move it around.
@@ -115,7 +115,12 @@ impl Proof {
         let iv_pre = r.array()?;
         // The corrections are as long as the VOLE strings: zero after `nc` bits.
         let corrections = (1..p.tau)
-            .map(|_| r.bits(w.nc).map(|mut c| { c.resize(lay.nw, 0); c }))
+            .map(|_| {
+                r.bits(w.nc).map(|mut c| {
+                    c.resize(lay.nw, 0);
+                    c
+                })
+            })
             .collect::<Option<Vec<_>>>()?;
         let nmask = if p.crt { p.dmax + 3 } else { 0 };
         let cmult = (0..nmask).map(|_| r.bits(w.nmult)).collect::<Option<Vec<_>>>()?;
@@ -136,7 +141,8 @@ impl Proof {
         let nodes = (0..n_open).map(|_| r.array()).collect::<Option<Vec<Seed>>>()?;
         let hidden_coms = (0..p.tau).map(|_| r.array()).collect::<Option<Vec<Com>>>()?;
         // Exactly the bytes needed, and the padding of the last one is zero.
-        if r.pos.div_ceil(8) != bytes.len() || (!r.pos.is_multiple_of(8) && bytes[bytes.len() - 1] >> (r.pos % 8) != 0) {
+        if r.pos.div_ceil(8) != bytes.len() || (!r.pos.is_multiple_of(8) && bytes[bytes.len() - 1] >> (r.pos % 8) != 0)
+        {
             return None;
         }
         Some(Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: w })

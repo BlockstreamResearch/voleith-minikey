@@ -3,11 +3,12 @@
 use voleith::Relation;
 use voleith_gadgets::{Core, Ctx};
 use voleith_minikey::minikey::{derive_sk, test_minikey};
+use voleith_minikey::{Error, Params, Proof, Statement, layout, prove, prove_with_witness, verify, witness};
 use voleith_relations::Sha256Preimage;
-use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
+const PARAMS: [Params; 4] =
+    [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -101,24 +102,40 @@ struct Check<'a> {
 }
 impl Core for Check<'_> {
     type P = (u8, bool);
-    fn deg(&self, p: &Self::P) -> usize { p.0 as usize }
-    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
-    fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
-    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0 + b.0, a.1 & b.1) }
+    fn deg(&self, p: &Self::P) -> usize {
+        p.0 as usize
+    }
+    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        (a.0.max(b.0), a.1 ^ b.1)
+    }
+    fn not(&mut self, a: &Self::P) -> Self::P {
+        (a.0, !a.1)
+    }
+    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        (a.0 + b.0, a.1 & b.1)
+    }
     fn input(&mut self, _: bool) -> Self::P {
         self.next += 1;
         (1, self.w[self.next - 1])
     }
     fn commit(&mut self, a: &Self::P) -> Self::P {
         let n = self.input(false);
-        if n.1 != a.1 { self.violated += 1; }
+        if n.1 != a.1 {
+            self.violated += 1;
+        }
         n
     }
     fn assert_zero(&mut self, a: &Self::P) {
-        if a.1 { self.violated += 1; }
+        if a.1 {
+            self.violated += 1;
+        }
     }
-    fn fail(&mut self) { self.violated += 1; }
-    fn val(&self, a: &Self::P) -> bool { a.1 }
+    fn fail(&mut self) {
+        self.violated += 1;
+    }
+    fn val(&self, a: &Self::P) -> bool {
+        a.1
+    }
 }
 
 fn violations(p: &Params, w: &[bool], sk: &[u8; 32]) -> usize {
@@ -182,7 +199,12 @@ fn tampered_proofs_are_rejected() {
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
         ("gate correction, QuickSilver mask", Box::new(|q| q.cmult[0][1] ^= 1 << 5)),
         ("gate correction, VOLE check mask", Box::new(|q| q.cmult[8][4] ^= 1 << 50)),
-        ("missing gate correction row", Box::new(|q| { q.cmult.pop(); })),
+        (
+            "missing gate correction row",
+            Box::new(|q| {
+                q.cmult.pop();
+            }),
+        ),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
         ("VOLE check u, last word", Box::new(|q| q.u_tilde[3] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
@@ -194,8 +216,18 @@ fn tampered_proofs_are_rejected() {
         ("opening seed", Box::new(|q| q.nodes[4][2] ^= 1)),
         ("last opening seed", Box::new(|q| q.nodes.last_mut().unwrap()[0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
-        ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
-        ("missing opening seed", Box::new(|q| { q.nodes.pop(); })),
+        (
+            "missing hidden leaf commitment",
+            Box::new(|q| {
+                q.hidden_coms.pop();
+            }),
+        ),
+        (
+            "missing opening seed",
+            Box::new(|q| {
+                q.nodes.pop();
+            }),
+        ),
         ("extra opening seed", Box::new(|q| q.nodes.push([0; 16]))),
     ];
     for (what, f) in tamper {
@@ -360,8 +392,12 @@ struct Dedicated(Sha256Preimage);
 impl Relation for Dedicated {
     type Witness = [u8];
     const DOMAIN: &'static [u8] = Sha256Preimage::DOMAIN;
-    fn public_inputs(&self) -> Vec<u8> { self.0.public_inputs() }
-    fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, w: Option<&[u8]>) { self.0.synthesize(ctx, w) }
+    fn public_inputs(&self) -> Vec<u8> {
+        self.0.public_inputs()
+    }
+    fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, w: Option<&[u8]>) {
+        self.0.synthesize(ctx, w)
+    }
 }
 
 /// With CRT, the labels are 128 witness rows from the middle of the circuit, which saves 128 corrected rows;

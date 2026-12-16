@@ -55,7 +55,10 @@ pub fn witness_of(kind: Kind, pk: &[u8]) -> (Vec<u8>, usize) {
 ///
 /// Fails for a key of the wrong length or prefix. Panics if `p` is not [valid](Params::is_valid).
 pub fn prove(p: &Params, kind: Kind, pk: &[u8], msg: &[u8; 32]) -> Result<(Statement, Proof), Error> {
-    assert!(matches!(kind, Kind::Hash160 | Kind::Sha256 | Kind::Ripemd160), "a proof for a derived key is made by prove_bip32");
+    assert!(
+        matches!(kind, Kind::Hash160 | Kind::Sha256 | Kind::Ripemd160),
+        "a proof for a derived key is made by prove_bip32"
+    );
     pubkey::check_format(pk)?;
     let (wit, len) = witness_of(kind, pk);
     let st = Statement { target: Target::of(kind, pk), msg: *msg, pk_len: len };
@@ -71,7 +74,14 @@ pub fn prove(p: &Params, kind: Kind, pk: &[u8], msg: &[u8; 32]) -> Result<(State
 /// Fails if `parent` is not a valid private key, BIP32 has no child at this index, or a hardened kind is
 /// given an index that is not hardened.
 /// Panics if `p` is not [valid](Params::is_valid).
-pub fn prove_bip32(p: &Params, kind: Kind, parent: &[u8; 32], chain_code: &[u8; 32], index: u32, msg: &[u8; 32]) -> Result<(Statement, Proof), Error> {
+pub fn prove_bip32(
+    p: &Params,
+    kind: Kind,
+    parent: &[u8; 32],
+    chain_code: &[u8; 32],
+    index: u32,
+    msg: &[u8; 32],
+) -> Result<(Statement, Proof), Error> {
     assert!(kind != Kind::MasterDigest, "the experiment on the master key is made by prove_master");
     let midstate = matches!(kind, Kind::Bip32Midstate | Kind::Bip32HardenedMidstate);
     let hardened = matches!(kind, Kind::Bip32Hardened | Kind::Bip32HardenedMidstate);
@@ -80,7 +90,10 @@ pub fn prove_bip32(p: &Params, kind: Kind, parent: &[u8; 32], chain_code: &[u8; 
     }
     let (child, _) = bip32::ckd_priv(parent, chain_code, index).ok_or(Error::BadPrivateKey)?;
     let (target, wit) = if hardened {
-        (Target::bip32_hardened(kind, &HardenedKey { child, index }), bip32::hardened_witness_of(midstate, parent, chain_code))
+        (
+            Target::bip32_hardened(kind, &HardenedKey { child, index }),
+            bip32::hardened_witness_of(midstate, parent, chain_code),
+        )
     } else {
         (Target::bip32(kind, &ChildKey { child, parent: *parent, index }), bip32::witness_of(midstate, chain_code))
     };

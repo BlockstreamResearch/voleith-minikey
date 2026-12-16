@@ -1,7 +1,7 @@
 //! `SHA256(m) = digest` for a secret message `m` of public length that fits one block.
 
 use voleith::Relation;
-use voleith_gadgets::sha256::{assert_compress, block_words, IV};
+use voleith_gadgets::sha256::{IV, assert_compress, block_words};
 use voleith_gadgets::{Bit, Core, Ctx};
 
 /// The prover knows a message of `len` bytes whose SHA-256 is `digest`. One compression
@@ -57,7 +57,8 @@ impl Relation for Sha256Preimage {
                 }
             }
         }
-        let out: [u32; 8] = std::array::from_fn(|j| u32::from_be_bytes(self.digest[4 * j..4 * j + 4].try_into().unwrap()));
+        let out: [u32; 8] =
+            std::array::from_fn(|j| u32::from_be_bytes(self.digest[4 * j..4 * j + 4].try_into().unwrap()));
         assert_compress(ctx, &IV, block_words(&block), &out);
     }
 }

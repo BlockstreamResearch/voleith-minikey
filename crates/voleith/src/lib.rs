@@ -118,9 +118,12 @@ impl Params {
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {
-        self.w_grind <= Self::MAX_W_GRIND && self.tau >= 4 && self.tau <= 128 - self.w_grind
+        self.w_grind <= Self::MAX_W_GRIND
+            && self.tau >= 4
+            && self.tau <= 128 - self.w_grind
             && self.t_open <= 128 - self.w_grind
-            && self.dmax >= 2 && self.dmax <= DMAX
+            && self.dmax >= 2
+            && self.dmax <= DMAX
             && (!self.crt || Self::crt_supported(self.tau, self.w_grind))
     }
 
@@ -395,10 +398,16 @@ fn commit_vole(p: &Params, lay: &Layout, root: &[u8; 16], iv: &Iv, tops: &[u128]
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
         let (bits, labs) = (lay.w0..lay.w0 + lay.l, lay.own_labels());
         let (us, vs): (Vec<u128>, Vec<u128>) = ustar[..nm].iter().zip(&vstar[..nm]).map(|(a, b)| (a.0, b.0)).unzip();
-        let ut = kos_hash(&key, &[Part::Bits(&u, bits.clone()), Part::Bits(&u, labs.clone()), Part::Elems(&us)],
-            std::array::from_fn(|m| ustar[nm + m]));
-        let vt = kos_hash(&key, &[Part::Elems(&rows[bits]), Part::Elems(&rows[labs]), Part::Elems(&vs)],
-            std::array::from_fn(|m| vstar[nm + m]));
+        let ut = kos_hash(
+            &key,
+            &[Part::Bits(&u, bits.clone()), Part::Bits(&u, labs.clone()), Part::Elems(&us)],
+            std::array::from_fn(|m| ustar[nm + m]),
+        );
+        let vt = kos_hash(
+            &key,
+            &[Part::Elems(&rows[bits]), Part::Elems(&rows[labs]), Part::Elems(&vs)],
+            std::array::from_fn(|m| vstar[nm + m]),
+        );
         (ut.iter().map(|x| x.0).collect::<Vec<_>>(), hash_vtilde(&vt.map(|x| x.0)))
     } else {
         // Over GF(2), column by column.
@@ -441,7 +450,12 @@ pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: V
 /// The prover, given the pass that gives the committed bits: it runs on this thread while the pool builds
 /// the VOLE, which does not need them. `restarts` counts the earlier attempts whose grinding failed.
 fn prove_with<R: Relation>(
-    p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32], restarts: u32, w: impl FnOnce() -> Vec<bool>,
+    p: &Params,
+    rel: &R,
+    circuit: &Circuit,
+    msg: &[u8; 32],
+    restarts: u32,
+    w: impl FnOnce() -> Vec<bool>,
 ) -> Proof {
     let lay = layout_from(p, rel, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
@@ -466,8 +480,11 @@ fn prove_with<R: Relation>(
 
     // 3. Witness correction, a word at a time (the witness rows start at a word).
     debug_assert!(lay.w0.is_multiple_of(64));
-    let mut d: Vec<u64> =
-        w.chunks(64).zip(&u[lay.w0 / 64..]).map(|(c, u)| c.iter().rev().fold(0, |a, &b| a << 1 | b as u64) ^ u).collect();
+    let mut d: Vec<u64> = w
+        .chunks(64)
+        .zip(&u[lay.w0 / 64..])
+        .map(|(c, u)| c.iter().rev().fold(0, |a, &b| a << 1 | b as u64) ^ u)
+        .collect();
     clear_tail(&mut d, lay.l);
     for x in &u_tilde {
         tr.absorb(&x.to_le_bytes());
@@ -482,8 +499,12 @@ fn prove_with<R: Relation>(
     let a_tilde: Vec<F> = (0..p.dmax)
         .map(|m| {
             let mut x = acc[m];
-            if m < nm { x += vstar[m]; }
-            if m >= 1 { x += ustar[m - 1]; }
+            if m < nm {
+                x += vstar[m];
+            }
+            if m >= 1 {
+                x += ustar[m - 1];
+            }
             x
         })
         .collect();
@@ -501,7 +522,10 @@ fn prove_with<R: Relation>(
     let hit = |lo: u64| {
         let mut d = [0u128; RUN as usize];
         hash::delta_challenges(&key, lo as u32, &mut d);
-        (lo..).zip(d).find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open).map(|(c, d)| (c as u32, d))
+        (lo..)
+            .zip(d)
+            .find(|&(_, d)| ground(p, d) && bavc.open_size(&deltas(&bavc, d)) <= p.t_open)
+            .map(|(c, d)| (c as u32, d))
     };
     let mut found = (0..1 << 10).step_by(RUN as usize).find_map(hit);
     let (mut lo, mut batch) = (1u64 << 10, 1u64 << 10);
@@ -537,10 +561,13 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     let circuit = Circuit::get(rel, p.dmax, true);
     let lay = layout_from(p, rel, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
-    if pf.corrections.len() != p.tau - 1 || pf.a_tilde.len() != p.dmax - 1
-        || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
+    if pf.corrections.len() != p.tau - 1
+        || pf.a_tilde.len() != p.dmax - 1
+        || pf.hidden_coms.len() != p.tau
+        || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
         || (!p.crt && pf.u_tilde[1] >> 16 != 0)
-        || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
+        || pf.d.len() != lay.l.div_ceil(64)
+        || pf.corrections.iter().any(|c| c.len() != lay.nw)
         || pf.cmult.len() != if p.crt { p.dmax + 3 } else { 0 }
     {
         return false;

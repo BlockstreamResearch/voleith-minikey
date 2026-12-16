@@ -449,9 +449,8 @@ fn tower(q: u64) -> Vec<(u32, u32)> {
 /// Rows of the inverse of the matrix with columns `cols` (n x n over GF(2)).
 fn invert(cols: &[u128], n: usize) -> Vec<u32> {
     // Row r of the matrix: bit c = bit r of column c. Augment with the identity.
-    let mut rows: Vec<(u32, u32)> = (0..n)
-        .map(|r| ((0..n).fold(0u32, |a, c| a | ((((cols[c] >> r) & 1) as u32) << c)), 1u32 << r))
-        .collect();
+    let mut rows: Vec<(u32, u32)> =
+        (0..n).map(|r| ((0..n).fold(0u32, |a, c| a | ((((cols[c] >> r) & 1) as u32) << c)), 1u32 << r)).collect();
     for c in 0..n {
         let p = (c..n).find(|&r| (rows[r].0 >> c) & 1 == 1).unwrap();
         rows.swap(c, p);

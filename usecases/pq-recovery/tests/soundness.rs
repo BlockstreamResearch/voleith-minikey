@@ -2,11 +2,15 @@
 //! key and both key lengths.
 
 use voleith_gadgets::{Core, Ctx};
-use voleith_pq_recovery::pubkey::{hash160, sha256, test_pubkey, GENERATOR, GENERATOR_UNCOMPRESSED};
-use voleith_pq_recovery::{layout, prove, prove_with_witness, synthesize, verify, witness, witness_of, Error, Kind, Params, Proof, Statement, Target};
+use voleith_pq_recovery::pubkey::{GENERATOR, GENERATOR_UNCOMPRESSED, hash160, sha256, test_pubkey};
+use voleith_pq_recovery::{
+    Error, Kind, Params, Proof, Statement, Target, layout, prove, prove_with_witness, synthesize, verify, witness,
+    witness_of,
+};
 
 const PK: &[u8] = &GENERATOR;
-const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
+const PARAMS: [Params; 4] =
+    [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
 const RELATIONS: [Kind; 3] = [Kind::Hash160, Kind::Sha256, Kind::Ripemd160];
 
 /// A statement with one bit of its hash flipped.
@@ -50,7 +54,10 @@ fn honest_proofs_verify() {
             for pk in [PK.to_vec(), GENERATOR_UNCOMPRESSED.to_vec(), test_pubkey(33, 3)] {
                 let msg = [0x42u8; 32];
                 let (st, pf) = prove(&p, relation, &pk, &msg).unwrap();
-                assert_eq!(st, Statement { target: Target::of(relation, &pk), msg, pk_len: witness_of(relation, &pk).1 });
+                assert_eq!(
+                    st,
+                    Statement { target: Target::of(relation, &pk), msg, pk_len: witness_of(relation, &pk).1 }
+                );
                 assert_eq!(st.target.hash160(), hash160(&pk));
                 assert!(verify(&p, &st, &pf), "{p:?}, {relation:?}, length {}", pk.len());
             }
@@ -71,7 +78,10 @@ fn proof_is_bound_to_statement() {
                 assert!(!verify(&p, &flip(&st, 8 * i + 7), &pf), "accepted for another hash");
             }
             assert!(!verify(&p, &Statement { pk_len: 65, ..st }, &pf), "accepted for another length");
-            assert!(!verify(&p, &Statement { pk_len: if st.pk_len == 0 { 33 } else { 0 }, ..st }, &pf), "accepted with or without a length");
+            assert!(
+                !verify(&p, &Statement { pk_len: if st.pk_len == 0 { 33 } else { 0 }, ..st }, &pf),
+                "accepted with or without a length"
+            );
             assert!(!verify(&p, &Statement { pk_len: 34, ..st }, &pf), "accepted for an invalid length");
             // A different key proves its own hash, not this one.
             let (_, pf2) = prove(&p, relation, &test_pubkey(33, 9), &msg).unwrap();
@@ -169,24 +179,40 @@ struct Check<'a> {
 }
 impl Core for Check<'_> {
     type P = (u8, bool);
-    fn deg(&self, p: &Self::P) -> usize { p.0 as usize }
-    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
-    fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
-    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0 + b.0, a.1 & b.1) }
+    fn deg(&self, p: &Self::P) -> usize {
+        p.0 as usize
+    }
+    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        (a.0.max(b.0), a.1 ^ b.1)
+    }
+    fn not(&mut self, a: &Self::P) -> Self::P {
+        (a.0, !a.1)
+    }
+    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        (a.0 + b.0, a.1 & b.1)
+    }
     fn input(&mut self, _: bool) -> Self::P {
         self.next += 1;
         (1, self.w[self.next - 1])
     }
     fn commit(&mut self, a: &Self::P) -> Self::P {
         let n = self.input(false);
-        if n.1 != a.1 { self.violated += 1; }
+        if n.1 != a.1 {
+            self.violated += 1;
+        }
         n
     }
     fn assert_zero(&mut self, a: &Self::P) {
-        if a.1 { self.violated += 1; }
+        if a.1 {
+            self.violated += 1;
+        }
     }
-    fn fail(&mut self) { self.violated += 1; }
-    fn val(&self, a: &Self::P) -> bool { a.1 }
+    fn fail(&mut self) {
+        self.violated += 1;
+    }
+    fn val(&self, a: &Self::P) -> bool {
+        a.1
+    }
 }
 
 fn violations(p: &Params, w: &[bool], len: usize, target: &Target) -> usize {
@@ -215,7 +241,9 @@ fn cases() -> Vec<(Vec<u8>, usize, Target)> {
 #[test]
 fn every_committed_bit_is_constrained() {
     use rayon::prelude::*;
-    for (n, p) in [Params::FAST, Params { dmax: 6, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }].into_iter().enumerate() {
+    for (n, p) in
+        [Params::FAST, Params { dmax: 6, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }].into_iter().enumerate()
+    {
         for (pk, len, target) in cases() {
             let (w, _, ok) = witness(&p, &pk, len, &target);
             assert!(ok);
@@ -224,7 +252,11 @@ fn every_committed_bit_is_constrained() {
             (0..w.len()).into_par_iter().filter(|j| j % step == n % step).for_each(|j| {
                 let mut bad = w.clone();
                 bad[j] ^= true;
-                assert!(violations(&p, &bad, len, &target) > 0, "bit {j} of {} is unconstrained ({p:?}, {target:?})", w.len());
+                assert!(
+                    violations(&p, &bad, len, &target) > 0,
+                    "bit {j} of {} is unconstrained ({p:?}, {target:?})",
+                    w.len()
+                );
             });
         }
     }
@@ -289,7 +321,12 @@ fn tampered_proofs_are_rejected() {
         ("correction", Box::new(|q| q.corrections[3][7] ^= 1 << 9)),
         ("gate correction, QuickSilver mask", Box::new(|q| q.cmult[0][1] ^= 1 << 5)),
         ("gate correction, VOLE check mask", Box::new(|q| q.cmult[8][4] ^= 1 << 50)),
-        ("missing gate correction row", Box::new(|q| { q.cmult.pop(); })),
+        (
+            "missing gate correction row",
+            Box::new(|q| {
+                q.cmult.pop();
+            }),
+        ),
         ("VOLE check u", Box::new(|q| q.u_tilde[0] ^= 1 << 77)),
         ("VOLE check u, last word", Box::new(|q| q.u_tilde[3] ^= 1)),
         ("masked witness", Box::new(|q| q.d[10] ^= 1 << 3)),
@@ -300,8 +337,18 @@ fn tampered_proofs_are_rejected() {
         ("opening seed", Box::new(|q| q.nodes[4][2] ^= 1)),
         ("last opening seed", Box::new(|q| q.nodes.last_mut().unwrap()[0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
-        ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
-        ("missing opening seed", Box::new(|q| { q.nodes.pop(); })),
+        (
+            "missing hidden leaf commitment",
+            Box::new(|q| {
+                q.hidden_coms.pop();
+            }),
+        ),
+        (
+            "missing opening seed",
+            Box::new(|q| {
+                q.nodes.pop();
+            }),
+        ),
         ("extra opening seed", Box::new(|q| q.nodes.push([0; 16]))),
     ];
     for (what, f) in tamper {

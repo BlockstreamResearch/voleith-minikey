@@ -165,8 +165,10 @@ mod x86 {
 
     impl Vaes512 {
         pub fn new() -> Option<Self> {
-            (is_x86_feature_detected!("vaes") && is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw"))
-                .then_some(Vaes512(()))
+            (is_x86_feature_detected!("vaes")
+                && is_x86_feature_detected!("avx512f")
+                && is_x86_feature_detected!("avx512bw"))
+            .then_some(Vaes512(()))
         }
     }
 
@@ -247,7 +249,11 @@ mod x86 {
                         *k = self.key_round(*k, r);
                     }
                     for (n, x) in x.iter_mut().enumerate() {
-                        *x = if r < 9 { _mm512_aesenc_epi128(*x, k[n % K]) } else { _mm512_aesenclast_epi128(*x, k[n % K]) };
+                        *x = if r < 9 {
+                            _mm512_aesenc_epi128(*x, k[n % K])
+                        } else {
+                            _mm512_aesenclast_epi128(*x, k[n % K])
+                        };
                     }
                 }
             }
@@ -430,9 +436,9 @@ mod arm {
 
 /// The `aes` crate, for CPUs without AES instructions.
 mod soft {
-    use super::{ctr_block, Iv, Seed};
-    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    use super::{Iv, Seed, ctr_block};
     use aes::Aes128;
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 
     pub fn prg2(seeds: &[Seed], iv: &Iv, first: usize, out: &mut [Seed]) {
         for (n, (s, o)) in seeds.iter().zip(out.chunks_mut(2)).enumerate() {

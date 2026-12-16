@@ -5,8 +5,8 @@
 //! the curve is not checked.
 
 use voleith::Relation;
-use voleith_gadgets::{ripemd160, sha256};
 use voleith_gadgets::{Bit, Core, Ctx, Word};
+use voleith_gadgets::{ripemd160, sha256};
 
 /// Length of a compressed key.
 pub const COMPRESSED_LEN: usize = 33;
@@ -99,8 +99,9 @@ impl Relation for Ripemd160Preimage {
     }
     fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, witness: Option<&[u8]>) {
         let d = witness.unwrap_or(&[]);
-        let bits: Vec<Bit<C::P>> =
-            (0..256).map(|i| Bit::V(ctx.core.input(d.get(i / 8).is_some_and(|m| (m >> (7 - i % 8)) & 1 == 1)))).collect();
+        let bits: Vec<Bit<C::P>> = (0..256)
+            .map(|i| Bit::V(ctx.core.input(d.get(i / 8).is_some_and(|m| (m >> (7 - i % 8)) & 1 == 1))))
+            .collect();
         // The digest as SHA-256 writes it: big-endian words, so bit i of word j is bit 32j + 31 - i.
         let digest: [Word<C::P>; 8] = std::array::from_fn(|j| std::array::from_fn(|i| bits[32 * j + 31 - i].clone()));
         ripemd160::hash_of_sha256(ctx, &digest, &self.hash);
