@@ -336,7 +336,7 @@ fn commit_vole(p: &Params, lay: &Layout, root: &[u8; 16], iv: &Iv, tops: &[u128]
         .collect();
     pad_columns(&mut cols, lay.nw);
     // The rows that all vectors agree on become field elements; with CRT, the mask rows after them stay as they are.
-    let rows = vole_rows(p, &cols, &lay);
+    let rows = vole_rows(p, &cols, lay);
     let nm = p.dmax - 1;
 
     // Field masks: dmax - 1 for QuickSilver, then four for the VOLE check with CRT.

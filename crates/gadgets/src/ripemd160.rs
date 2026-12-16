@@ -1,7 +1,7 @@
 //! RIPEMD-160 of a SHA-256 digest: one block, with a public result.
 //!
 //! The step `t = rol(a + f + x + k, s) + e` is two sums with a rotation between them. Only `t` is committed, as
-//! free bits, and the inner sum is checked against `ror(t - e, s)`: see [`Ctx::ripemd160_step`].
+//! free bits, and the inner sum is checked against `ror(t - e, s)`: see `Ctx::ripemd160_step`.
 
 use crate::{Bit, Core, Ctx, Out, Word};
 

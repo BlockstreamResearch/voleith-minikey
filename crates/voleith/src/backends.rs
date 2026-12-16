@@ -306,7 +306,7 @@ macro_rules! at_points {
     };
 }
 
-/// A circuit: its counts and, once it has run [`DIRECT_RUNS`] times, its tape if it is small.
+/// A circuit: its counts and, once it has run `DIRECT_RUNS` times, its tape if it is small.
 pub struct Circuit {
     /// The number of committed bits.
     pub n_bits: usize,

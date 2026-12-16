@@ -220,6 +220,7 @@ mod x86 {
             }
         }
         #[inline(always)]
+        #[allow(clippy::needless_range_loop)] // the round index picks the round key of every key
         fn encrypt<const N: usize, const K: usize>(self, x: &mut [__m512i; N], rk: &[[__m512i; 11]; K]) {
             unsafe {
                 for (n, x) in x.iter_mut().enumerate() {
@@ -302,6 +303,7 @@ mod x86 {
             }
         }
         #[inline(always)]
+        #[allow(clippy::needless_range_loop)] // the round index picks the round key of every key
         fn encrypt<const N: usize, const K: usize>(self, x: &mut [__m128i; N], rk: &[[__m128i; 11]; K]) {
             unsafe {
                 for (n, x) in x.iter_mut().enumerate() {
@@ -391,6 +393,7 @@ mod arm {
             }
         }
         #[inline(always)]
+        #[allow(clippy::needless_range_loop)] // the round index picks the round key of every key
         fn encrypt<const N: usize, const K: usize>(self, x: &mut [uint8x16_t; N], rk: &[[uint8x16_t; 11]; K]) {
             unsafe {
                 for r in 0..9 {
