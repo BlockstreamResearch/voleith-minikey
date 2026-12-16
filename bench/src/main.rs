@@ -2,11 +2,16 @@
 //!
 //! Usage: `bench [relation] [runs] [tau,dmax[,w_grind[,t_open]] ...]`
 //! Relations: `minikey` (the default: a 30-character Casascius minikey), and those of the pq-recovery usecase:
-//! `hash160`, `sha256`, `ripemd160`, `privkey` (`hash160`, `sha256` and `privkey` also with `-uncompressed`, for a 65-byte key),
+//! `hash160`, `sha256`, `ripemd160` (`hash160` and `sha256` also with `-uncompressed`, for a 65-byte key),
 //! `bip32`, `bip32-midstate`, `bip32-hardened`, `bip32-hardened-midstate`, `master-digest`.
 //! With no configuration: tau in {22, 16, 11, 10, 8, 7, 6} at degree 10, plus the degree-2
 //! circuit at tau 16 for reference. Missing `w_grind` and `t_open` come from [`Params::with_tau`].
-//! tau = 5 takes about half a second a proof and tau = 4 about 9 s: ask for them with `bench 3 5,6` and `bench 1 4,6`.
+//! tau = 5 takes a fraction of a second a proof and tau = 4 a few seconds: ask for them with `bench 3 5,10` and `bench 1 4,10`.
+//!
+//! `bench all [runs]` is the full sweep behind the README tables: every relation above (compressed keys), every
+//! tau of [`Params::TAUS`] at degree 10 and the degree-2 reference, each configuration in its own process so that
+//! the peak RSS column is that configuration's. `runs` (default 11) drops to 5 at tau = 5 and 1 at tau = 4.
+//! It prints the machine first.
 
 use std::time::{Duration, Instant};
 
@@ -24,8 +29,21 @@ fn median(mut v: Vec<Duration>) -> Duration {
     v[v.len() / 2]
 }
 
+/// The relations of `bench all`, in the order of the README.
+const ALL: [&str; 9] = [
+    "minikey", "sha256", "ripemd160", "hash160", "master-digest",
+    "bip32", "bip32-midstate", "bip32-hardened", "bip32-hardened-midstate",
+];
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("all") {
+        let runs: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(11);
+        return sweep(runs);
+    }
+    // A child of `bench all`: one configuration, its table row only.
+    let row_only = args.iter().any(|a| a == "--row");
+    args.retain(|a| a != "--row");
     // The relation is optional and comes first, so `bench [runs] [configs]` still works.
     let relation = match args.get(1) {
         Some(a) if a.parse::<usize>().is_err() => args.remove(1),
@@ -63,23 +81,24 @@ fn main() {
             let minikey = test_minikey(30, 1);
             let sk = derive_sk(&minikey).unwrap();
             let st = Statement { sk, msg, minikey_len: minikey.len() };
-            run(&cfgs, runs, &st, &minikey[..], &msg);
+            run(&cfgs, runs, &st, &minikey[..], &msg, row_only);
+            if row_only {
+                return;
+            }
             println!();
             println!("statement: private key {} bound to digest {}", hex(&sk), hex(&msg));
         }
         name => match pq_instance(name, &msg) {
             Some((st, wit)) => {
-                if name.starts_with("privkey") {
-                    let t = Instant::now();
-                    pq::secp256k1::tables();
-                    println!("secp256k1 tables built in {:.0?}", t.elapsed());
+                run(&cfgs, runs, &st, &wit[..], &msg, row_only);
+                if row_only {
+                    return;
                 }
-                run(&cfgs, runs, &st, &wit[..], &msg);
                 println!();
                 println!("statement: {:?} {} bound to digest {}", st.target.kind(), hex(st.target.bytes()), hex(&msg));
             }
             None => {
-                eprintln!("unknown relation {relation}; known: minikey, hash160, sha256, ripemd160, privkey, bip32, bip32-midstate, bip32-hardened, bip32-hardened-midstate, master-digest; hash160, sha256 and privkey also with -uncompressed");
+                eprintln!("unknown relation {relation}; known: minikey, hash160, sha256, ripemd160, bip32, bip32-midstate, bip32-hardened, bip32-hardened-midstate, master-digest; hash160 and sha256 also with -uncompressed");
                 std::process::exit(2);
             }
         },
@@ -115,10 +134,6 @@ fn pq_instance(name: &str, msg: &[u8; 32]) -> Option<(pq::Statement, Vec<u8>)> {
         ("hash160", _) => hashed(Kind::Hash160),
         ("sha256", _) => hashed(Kind::Sha256),
         ("ripemd160", true) => hashed(Kind::Ripemd160),
-        ("privkey", _) => {
-            let pk = pq::secp256k1::public_key(&sk, compressed).unwrap();
-            (pq::Statement { target: Target::PrivKey(pubkey::hash160(&pk)), msg: *msg, pk_len: pk.len() }, sk.to_vec())
-        }
         ("bip32", true) => hop(Kind::Bip32, 0),
         ("bip32-midstate", true) => hop(Kind::Bip32Midstate, 0),
         ("bip32-hardened", true) => hop(Kind::Bip32Hardened, bip32::HARDENED),
@@ -131,13 +146,17 @@ fn pq_instance(name: &str, msg: &[u8; 32]) -> Option<(pq::Statement, Vec<u8>)> {
     })
 }
 
-/// Proves and verifies `rel` under every configuration and prints one table row each.
-fn run<R: Relation>(cfgs: &[Params], runs: usize, rel: &R, witness: &R::Witness, msg: &[u8; 32]) {
-    println!("threads: {}", rayon::current_num_threads());
-    println!("times are medians of {runs} runs after one warm-up; FAEST-128-style parameters, about 125-bit soundness");
-    println!();
-    println!("| vectors | leaves per vector | degree | committed bits | constraints | prove | verify | proof size |");
-    println!("|---|---|---|---|---|---|---|---|");
+const HEADER: &str = "| vectors | leaves per vector | degree | committed bits | constraints | prove | verify | proof size | peak RSS |\n|---|---|---|---|---|---|---|---|---|";
+
+/// Proves and verifies `rel` under every configuration and prints one table row each. The peak RSS is that of
+/// the process so far, so it belongs to its row only when the process runs one configuration (as `bench all` does).
+fn run<R: Relation>(cfgs: &[Params], runs: usize, rel: &R, witness: &R::Witness, msg: &[u8; 32], row_only: bool) {
+    if !row_only {
+        println!("threads: {}", rayon::current_num_threads());
+        println!("times are medians of {runs} runs after one warm-up; FAEST-128-style parameters, about 125-bit soundness");
+        println!();
+        println!("{HEADER}");
+    }
     for p in cfgs {
         let (mut pt, mut vt, mut size) = (vec![], vec![], 0);
         for _ in 0..=runs {
@@ -152,9 +171,87 @@ fn run<R: Relation>(cfgs: &[Params], runs: usize, rel: &R, witness: &R::Witness,
         let lay = layout(p, rel);
         let k = p.max_tree_depth();
         println!(
-            "| {} | 2^{k} | {} | {} | {} | {:.1?} | {:.1?} | {:.1} KiB |",
+            "| {} | 2^{k} | {} | {} | {} | {:.1?} | {:.1?} | {:.1} KiB | {} |",
             p.tau, p.dmax, lay.l, lay.n_constraints,
-            median(pt[1..].to_vec()), median(vt[1..].to_vec()), size as f64 / 1024.0
+            median(pt[1..].to_vec()), median(vt[1..].to_vec()), size as f64 / 1024.0,
+            peak_rss().map_or("-".to_string(), |b| format!("{:.1} MiB", b as f64 / 1048576.0))
         );
+    }
+}
+
+/// Peak resident memory of this process in bytes, where the platform reports it.
+fn peak_rss() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
+            return None;
+        }
+        // macOS reports bytes, the other Unixes KiB.
+        let scale = if cfg!(target_os = "macos") { 1 } else { 1024 };
+        Some(ru.ru_maxrss as u64 * scale)
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// The machine, for the header of `bench all`.
+fn machine() -> String {
+    use std::process::Command;
+    let out = |cmd: &str, args: &[&str]| {
+        Command::new(cmd).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let cpu = if cfg!(target_os = "macos") {
+        out("sysctl", &["-n", "machdep.cpu.brand_string"])
+    } else {
+        std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|c| c.lines().find(|l| l.starts_with("model name")).map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string()))
+    };
+    let mem = if cfg!(target_os = "macos") {
+        out("sysctl", &["-n", "hw.memsize"]).and_then(|m| m.parse::<u64>().ok()).map(|b| b >> 30)
+    } else {
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|m| m.lines().next()?.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .map(|kb| kb >> 20)
+    };
+    format!(
+        "machine: {}, {} threads, {} GiB, {} {}",
+        cpu.unwrap_or_else(|| "unknown CPU".into()),
+        rayon::current_num_threads(),
+        mem.map_or("?".into(), |m| m.to_string()),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+/// `bench all`: every relation and setting, one child process per configuration.
+fn sweep(runs: usize) {
+    let exe = std::env::current_exe().expect("own path");
+    println!("{}", machine());
+    println!("times are medians after one warm-up ({runs} runs, 5 at tau = 5, 1 at tau = 4); peak RSS per configuration");
+    let mut cfgs: Vec<(usize, usize)> = Params::TAUS.iter().map(|&t| (t, 10)).collect();
+    cfgs.insert(cfgs.iter().position(|c| c.0 == 16).unwrap() + 1, (16, 2));
+    for rel in ALL {
+        println!();
+        println!("## {rel}");
+        println!();
+        println!("{HEADER}");
+        for &(tau, d) in &cfgs {
+            let n = match tau {
+                5 => runs.min(5),
+                4 => 1,
+                _ => runs,
+            };
+            let o = std::process::Command::new(&exe)
+                .args([rel, &n.to_string(), &format!("{tau},{d}"), "--row"])
+                .output()
+                .expect("run a configuration");
+            print!("{}", String::from_utf8_lossy(&o.stdout));
+            if !o.status.success() {
+                println!("| {tau} | failed: {} |", String::from_utf8_lossy(&o.stderr).trim());
+            }
+        }
     }
 }

@@ -519,6 +519,7 @@ name = "voleith-bench"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "libc",
  "rayon",
  "voleith",
  "voleith-minikey",
@@ -529,8 +530,6 @@ dependencies = [
 name = "voleith-gadgets"
 version = "0.1.0"
 dependencies = [
- "blake3",
- "k256",
  "num-bigint",
  "sha2",
 ]

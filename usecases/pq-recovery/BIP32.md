@@ -41,7 +41,7 @@ A proof of the last hop says: this `k_child` came out of HMAC-SHA512 under a cha
 | Compressions of SHA-512 in the circuit | 4 | 2 | 4 | 2 |
 | Other arithmetic in the circuit | none | none | one addition modulo `n` | one addition modulo `n` |
 | Committed bits, degree 6 | 74 433 | 36 120 | 78 915 | 40 602 |
-| Proof at `tau = 7`, degree 6 / degree 10 | 66.1 / 49.5 KiB | 33.4 / 25.0 KiB | 69.9 / 53.3 KiB | 37.2 / 28.8 KiB |
+| Proof at `tau = 7`, degree 6 / degree 10 | 66.1 / 49.4 KiB | 33.4 / 24.9 KiB | 69.9 / 53.3 KiB | 37.2 / 28.8 KiB |
 
 "The two HMAC chaining values" are the SHA-512 states after the blocks `c ^ ipad` and `c ^ opad`. They are computed from the chain code and are as secret as it is.
 
@@ -61,7 +61,7 @@ For the hardened relations there is nothing to rebuild: `data` and `I_L` are ins
 A thief knows `child`. Suppose the proof were "I know `c` and `parent` with `parent + HMAC(c, data)_L = child`", with `parent` a free secret. Then any `c` and any `data` work: compute `I_L` and set `parent = child - I_L`. The parent key must be tied to what is hashed.
 
 - **Hardened index.** `data` contains `parent` itself. Hashing the secret `parent` in the circuit ties it at no extra cost, so it can stay secret. This is `Bip32Hardened`.
-- **Normal index.** `data` contains `parent * G`. Tying `parent` to it inside the circuit is a scalar multiplication, the 265 KiB of `Kind::PrivKey`. Showing `parent` instead lets the verifier do that multiplication. This is `Bip32`.
+- **Normal index.** `data` contains `parent * G`. Tying `parent` to it inside the circuit is a scalar multiplication on secp256k1, about ten times the cost of the HMAC. Showing `parent` instead lets the verifier do that multiplication. This is `Bip32`.
 
 With `parent` shown, a thief has to fix it first. That fixes `data` and the target `child - parent`, and what is left is to find a chain code that hits the target: a preimage of half the output of HMAC-SHA512.
 

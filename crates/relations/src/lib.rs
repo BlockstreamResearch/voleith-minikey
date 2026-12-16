@@ -6,5 +6,5 @@ pub mod pubkey;
 pub mod sha256_preimage;
 
 pub use bip32::{Bip32HardenedHop, Bip32Hop, Bip32MasterDigest};
-pub use pubkey::{PrivkeyHash160, PubkeyHash160, PubkeySha256, Ripemd160Preimage};
+pub use pubkey::{PubkeyHash160, PubkeySha256, Ripemd160Preimage};
 pub use sha256_preimage::Sha256Preimage;

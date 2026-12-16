@@ -2,10 +2,10 @@
 //!
 //! The key is the witness and has a public length: 33 bytes with prefix 02 or 03, or 65 with prefix 04. The
 //! prefix is part of the relation: its fixed bits are constants of the circuit. That the bytes encode a point of
-//! the curve is not checked; [`PrivkeyHash160`] computes the point instead.
+//! the curve is not checked.
 
 use voleith::Relation;
-use voleith_gadgets::{ripemd160, secp256k1, sha256};
+use voleith_gadgets::{ripemd160, sha256};
 use voleith_gadgets::{Bit, Core, Ctx, Word};
 
 /// Length of a compressed key.
@@ -103,30 +103,6 @@ impl Relation for Ripemd160Preimage {
             (0..256).map(|i| Bit::V(ctx.core.input(d.get(i / 8).is_some_and(|m| (m >> (7 - i % 8)) & 1 == 1)))).collect();
         // The digest as SHA-256 writes it: big-endian words, so bit i of word j is bit 32j + 31 - i.
         let digest: [Word<C::P>; 8] = std::array::from_fn(|j| std::array::from_fn(|i| bits[32 * j + 31 - i].clone()));
-        ripemd160::hash_of_sha256(ctx, &digest, &self.hash);
-    }
-}
-
-/// `RIPEMD160(SHA256(x * G)) = hash` for a secret private key `x` (32 bytes, big-endian), the public key
-/// serialized in `len` bytes: the scalar multiplication on secp256k1 and both hashes are in the circuit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PrivkeyHash160 {
-    pub len: usize,
-    pub hash: [u8; 20],
-}
-
-impl Relation for PrivkeyHash160 {
-    type Witness = [u8];
-    const DOMAIN: &'static [u8] = b"voleith privkey-hash160 v1";
-    fn public_inputs(&self) -> Vec<u8> {
-        [&(self.len as u64).to_le_bytes()[..], &self.hash].concat()
-    }
-    fn is_valid(&self) -> bool {
-        is_valid_len(self.len)
-    }
-    fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, witness: Option<&[u8]>) {
-        let bits = secp256k1::public_key_bits(ctx, witness.unwrap_or(&[]), self.len);
-        let digest = sha256::hash(ctx, bits, None);
         ripemd160::hash_of_sha256(ctx, &digest, &self.hash);
     }
 }

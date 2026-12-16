@@ -4,43 +4,40 @@ use ripemd::{Digest, Ripemd160};
 use voleith::Relation;
 use voleith_gadgets::{Core, Ctx};
 use voleith_relations::bip32::{self, ChildKey, HardenedKey};
-use voleith_relations::{Bip32HardenedHop, Bip32Hop, Bip32MasterDigest, PrivkeyHash160, PubkeyHash160, PubkeySha256, Ripemd160Preimage};
+use voleith_relations::{Bip32HardenedHop, Bip32Hop, Bip32MasterDigest, PubkeyHash160, PubkeySha256, Ripemd160Preimage};
 
 use crate::pubkey::{hash160, sha256};
 
-/// Which statement a proof makes. Each is a relation of `voleith-relations`.
+/// Which statement a proof makes. Each is a relation of `voleith-relations`. The discriminant goes into the
+/// transcript and is fixed: 3 was the relation on the private key, which is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// `RIPEMD160(SHA256(pk))`, the hash that a P2PKH or P2WPKH output carries. The proof covers both hashes.
-    Hash160,
+    Hash160 = 0,
     /// `SHA256(pk)`. The proof covers SHA-256 only; whoever checks it applies RIPEMD-160 to this value and
     /// compares the result with the output.
-    Sha256,
+    Sha256 = 1,
     /// `RIPEMD160(d)` for a secret 32-byte `d`, which the owner computes as `SHA256(pk)`. The proof covers
     /// RIPEMD-160 only, and neither `d` nor the form of the key is revealed. The statement no longer says that
     /// `d` is the hash of a key: any 32-byte preimage satisfies it. It is unsafe wherever `SHA256(pk)` may
     /// become public, as it does with [`Kind::Sha256`].
-    Ripemd160,
-    /// `RIPEMD160(SHA256(x * G))` for a secret private key `x`: the proof covers the scalar multiplication on
-    /// secp256k1 and both hashes, so knowing the public key is not enough to make it. The statement shows whether
-    /// the key behind the hash is serialized in 33 or 65 bytes.
-    PrivKey,
+    Ripemd160 = 2,
     /// The last hop of a BIP32 derivation, for an output whose public key is known: the statement shows the
     /// private keys of the output and of its parent, and the proof covers HMAC-SHA512 under the parent's secret
     /// chain code. See [`bip32`].
-    Bip32,
+    Bip32 = 4,
     /// The same with the two chaining values of HMAC-SHA512 after its key blocks as the secret: half the circuit,
     /// for a stronger assumption on SHA-512.
-    Bip32Midstate,
+    Bip32Midstate = 5,
     /// A hardened last hop with the parent's private key kept secret too: the statement shows only the child's
     /// private key and the index.
-    Bip32Hardened,
+    Bip32Hardened = 6,
     /// The same with the HMAC midstates as the secret in place of the chain code.
-    Bip32HardenedMidstate,
+    Bip32HardenedMidstate = 7,
     /// An experiment, not an approach: the first step of BIP32, from the seed to the master key, with the inner
     /// digest of its HMAC as the secret. The key of that HMAC is the constant "Bitcoin seed", so one compression
     /// of SHA-512 is the whole circuit. The statement shows the master private key.
-    MasterDigest,
+    MasterDigest = 8,
 }
 
 /// The public value of a statement.
@@ -50,8 +47,6 @@ pub enum Target {
     Sha256([u8; 32]),
     /// The same 20-byte hash as [`Target::Hash160`], proved from the SHA-256 digest instead of the key.
     Ripemd160([u8; 20]),
-    /// The same 20-byte hash again, proved from the private key.
-    PrivKey([u8; 20]),
     /// The keys of a derivation, as [`ChildKey::to_bytes`] writes them: the child's private key, the parent's,
     /// and the index.
     Bip32([u8; 68]),
@@ -70,7 +65,6 @@ impl Target {
             Kind::Hash160 => Target::Hash160(hash160(pk)),
             Kind::Sha256 => Target::Sha256(sha256(pk)),
             Kind::Ripemd160 => Target::Ripemd160(hash160(pk)),
-            Kind::PrivKey => Target::PrivKey(hash160(pk)),
             _ => panic!("the statement of {kind:?} is made of private keys: see Target::bip32"),
         }
     }
@@ -98,7 +92,6 @@ impl Target {
             Target::Hash160(_) => Kind::Hash160,
             Target::Sha256(_) => Kind::Sha256,
             Target::Ripemd160(_) => Kind::Ripemd160,
-            Target::PrivKey(_) => Kind::PrivKey,
             Target::Bip32(_) => Kind::Bip32,
             Target::Bip32Midstate(_) => Kind::Bip32Midstate,
             Target::Bip32Hardened(_) => Kind::Bip32Hardened,
@@ -109,7 +102,7 @@ impl Target {
 
     pub fn bytes(&self) -> &[u8] {
         match self {
-            Target::Hash160(h) | Target::Ripemd160(h) | Target::PrivKey(h) => h,
+            Target::Hash160(h) | Target::Ripemd160(h) => h,
             Target::Sha256(h) | Target::MasterDigest(h) => h,
             Target::Bip32(k) | Target::Bip32Midstate(k) => k,
             Target::Bip32Hardened(k) | Target::Bip32HardenedMidstate(k) => k,
@@ -137,7 +130,7 @@ impl Target {
     pub fn hash160(&self) -> [u8; 20] {
         let of_key = |k: &[u8; 32]| bip32::public_key(k, true).map_or([0; 20], |pk| hash160(&pk));
         match self {
-            Target::Hash160(h) | Target::Ripemd160(h) | Target::PrivKey(h) => *h,
+            Target::Hash160(h) | Target::Ripemd160(h) => *h,
             Target::Sha256(d) => Ripemd160::digest(d).into(),
             Target::Bip32(_) | Target::Bip32Midstate(_) => of_key(&self.child_key().unwrap().child),
             Target::Bip32Hardened(_) | Target::Bip32HardenedMidstate(_) => of_key(&self.hardened_key().unwrap().child),
@@ -154,7 +147,7 @@ pub struct Statement {
     pub target: Target,
     /// The message the proof is bound to, typically the digest of a transaction.
     pub msg: [u8; 32],
-    /// 33 (compressed) or 65 (uncompressed) for [`Kind::Hash160`], [`Kind::Sha256`] and [`Kind::PrivKey`]. Zero
+    /// 33 (compressed) or 65 (uncompressed) for [`Kind::Hash160`], and [`Kind::Sha256`]. Zero
     /// for the others, which do not show it.
     pub pk_len: usize,
 }
@@ -173,10 +166,6 @@ macro_rules! with_relation {
             }
             Target::Ripemd160(hash) => {
                 let $r = Ripemd160Preimage { hash };
-                $e
-            }
-            Target::PrivKey(hash) => {
-                let $r = PrivkeyHash160 { len: $st.pk_len, hash };
                 $e
             }
             Target::Bip32(b) | Target::Bip32Midstate(b) => {
@@ -198,7 +187,7 @@ macro_rules! with_relation {
 impl Statement {
     /// Whether the statement shows the length of a public key.
     fn shows_len(&self) -> bool {
-        matches!(self.target.kind(), Kind::Hash160 | Kind::Sha256 | Kind::PrivKey)
+        matches!(self.target.kind(), Kind::Hash160 | Kind::Sha256)
     }
 }
 
