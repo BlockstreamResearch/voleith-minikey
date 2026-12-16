@@ -41,7 +41,7 @@ A proof of the last hop says: this `k_child` came out of HMAC-SHA512 under a cha
 | Compressions of SHA-512 in the circuit | 4 | 2 | 4 | 2 |
 | Other arithmetic in the circuit | none | none | one addition modulo `n` | one addition modulo `n` |
 | Committed bits, degree 6 | 74 433 | 36 120 | 78 915 | 40 602 |
-| Proof at `tau = 7`, degree 6 / degree 10 | 66.1 / 49.5 KiB | 33.4 / 25.0 KiB | 69.9 / 53.3 KiB | 37.2 / 28.8 KiB |
+| Proof at `tau = 7`, degree 6 / degree 10 | 66.1 / 49.4 KiB | 33.4 / 24.9 KiB | 69.9 / 53.3 KiB | 37.2 / 28.8 KiB |
 
 "The two HMAC chaining values" are the SHA-512 states after the blocks `c ^ ipad` and `c ^ opad`. They are computed from the chain code and are as secret as it is.
 
