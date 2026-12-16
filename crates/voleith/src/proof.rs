@@ -2,7 +2,7 @@
 use crate::gf::F;
 use crate::vole::{Com, Seed};
 use crate::vole_check::VOLE_CHECK_BITS;
-use crate::{layout, Params, Relation};
+use crate::{deltas, layout, Layout, Params, Relation};
 
 /// A proof. Its fields are exposed for inspection and tests; use [`Proof::to_bytes`] and
 /// [`Proof::from_bytes`] to move it around.
@@ -23,67 +23,84 @@ pub struct Proof {
     pub d: Vec<u64>,
     /// QuickSilver coefficients 1 to `dmax - 1`; the verifier recomputes coefficient 0.
     pub a_tilde: Vec<F>,
-    /// The Delta challenge; with CRT, the residue bits that Delta is lifted from.
+    /// The bits of the Delta challenge that the vectors cover (the rest are zero); with CRT, the residue
+    /// bits that Delta is lifted from.
     pub delta: u128,
     /// Grinding counter
     pub ctr: u32,
-    /// The seeds that open the vector commitment, padded with zeros to `t_open` seeds.
+    /// The seeds that open the vector commitment: as many as Delta needs, at most `t_open`.
     pub nodes: Vec<Seed>,
     /// The commitment of the hidden leaf of each vector.
     pub hidden_coms: Vec<Com>,
-    /// Bit lengths of the witness correction, of each VOLE correction and of each gate correction row.
-    pub(crate) nbits: (usize, usize, usize),
+    /// The bit lengths of the fields.
+    pub(crate) nbits: Widths,
+}
+
+/// The lengths in bits that the parameters and the statement fix.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Widths {
+    /// The witness correction.
+    pub(crate) l: usize,
+    /// Each VOLE correction.
+    pub(crate) nc: usize,
+    /// Each gate correction row.
+    pub(crate) nmult: usize,
+    /// Delta: the bits that the vectors cover, `128 - w_grind`.
+    pub(crate) delta: usize,
+    /// The grinding counter, [`Params::ctr_bits`].
+    pub(crate) ctr: usize,
+}
+
+impl Widths {
+    pub(crate) fn new(p: &Params, lay: &Layout) -> Widths {
+        let nmult = p.crt_tables().map_or(0, |c| c.nmult());
+        Widths { l: lay.l, nc: lay.nc, nmult, delta: p.delta_bits(), ctr: p.ctr_bits() }
+    }
 }
 
 impl Proof {
-    /// Serialized size in bytes (bit strings packed to their exact length).
+    /// Serialized size in bytes: all fields back to back at their exact bit lengths, rounded up to a byte once.
     pub fn size(&self) -> usize {
-        let (l, len, nmult) = self.nbits;
-        16
-            + self.corrections.len() * len.div_ceil(8)
-            + self.cmult.len() * nmult.div_ceil(8)
-            + if self.u_tilde.len() == 4 { 64 } else { VOLE_CHECK_BITS / 8 }
-            + l.div_ceil(8)
-            + 16 * self.a_tilde.len()
-            + 16
-            + 4
-            + 16 * self.nodes.len()
-            + 32 * self.hidden_coms.len()
+        let w = self.nbits;
+        let bits = 128
+            + self.corrections.len() * w.nc
+            + self.cmult.len() * w.nmult
+            + if self.u_tilde.len() == 4 { 4 * 128 } else { VOLE_CHECK_BITS }
+            + w.l
+            + 128 * self.a_tilde.len()
+            + w.delta
+            + w.ctr
+            + 128 * self.nodes.len()
+            + 256 * self.hidden_coms.len();
+        bits.div_ceil(8)
     }
 
-    /// Packed encoding: every bit string at its exact length, no length prefixes (the
-    /// parameters and the statement fix every length).
+    /// Packed encoding: every field at its exact bit length, back to back, no length prefixes (the
+    /// parameters, the statement and Delta fix every length). Delta has only the bits that the vectors cover,
+    /// and the opening has as many seeds as Delta needs.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let (l, len, nmult) = self.nbits;
-        let mut out = Vec::with_capacity(self.size());
-        out.extend_from_slice(&self.iv_pre);
+        let w = self.nbits;
+        let mut out = Writer::default();
+        out.bytes(&self.iv_pre);
         for c in &self.corrections {
-            put_bits(&mut out, c, len);
+            out.bits(c, w.nc);
         }
         for c in &self.cmult {
-            put_bits(&mut out, c, nmult);
+            out.bits(c, w.nmult);
         }
         if self.u_tilde.len() == 4 {
-            for x in &self.u_tilde {
-                out.extend_from_slice(&x.to_le_bytes());
-            }
+            self.u_tilde.iter().for_each(|&x| out.int(x, 128));
         } else {
-            out.extend_from_slice(&self.u_tilde[0].to_le_bytes());
-            out.extend_from_slice(&(self.u_tilde[1] as u16).to_le_bytes());
+            out.int(self.u_tilde[0], 128);
+            out.int(self.u_tilde[1], VOLE_CHECK_BITS - 128);
         }
-        put_bits(&mut out, &self.d, l);
-        for a in &self.a_tilde {
-            out.extend_from_slice(&a.0.to_le_bytes());
-        }
-        out.extend_from_slice(&self.delta.to_le_bytes());
-        out.extend_from_slice(&self.ctr.to_le_bytes());
-        for s in &self.nodes {
-            out.extend_from_slice(s);
-        }
-        for c in &self.hidden_coms {
-            out.extend_from_slice(c);
-        }
-        out
+        out.bits(&self.d, w.l);
+        self.a_tilde.iter().for_each(|a| out.int(a.0, 128));
+        out.int(self.delta, w.delta);
+        out.int(self.ctr as u128, w.ctr);
+        self.nodes.iter().for_each(|s| out.bytes(s));
+        self.hidden_coms.iter().for_each(|c| out.bytes(c));
+        out.finish()
     }
 
     /// Decodes a proof for the given parameters and relation. `None` if the encoding is
@@ -93,63 +110,113 @@ impl Proof {
             return None;
         }
         let lay = layout(p, rel);
-        let mut r = Reader(bytes);
-        let iv_pre = r.take(16)?.try_into().ok()?;
-        let corrections = (1..p.tau).map(|_| r.bits(lay.nc, lay.nw)).collect::<Option<Vec<_>>>()?;
-        let nmult = p.crt_tables().map_or(0, |c| c.nmult());
+        let w = Widths::new(p, &lay);
+        let mut r = Reader { bytes, pos: 0 };
+        let iv_pre = r.array()?;
+        // The corrections are as long as the VOLE strings: zero after `nc` bits.
+        let corrections = (1..p.tau)
+            .map(|_| r.bits(w.nc).map(|mut c| { c.resize(lay.nw, 0); c }))
+            .collect::<Option<Vec<_>>>()?;
         let nmask = if p.crt { p.dmax + 3 } else { 0 };
-        let cmult = (0..nmask).map(|_| r.bits(nmult, nmult.div_ceil(64))).collect::<Option<Vec<_>>>()?;
+        let cmult = (0..nmask).map(|_| r.bits(w.nmult)).collect::<Option<Vec<_>>>()?;
         let u_tilde = if p.crt {
-            (0..4).map(|_| r.u128()).collect::<Option<Vec<_>>>()?
+            (0..4).map(|_| r.int(128)).collect::<Option<Vec<_>>>()?
         } else {
-            vec![r.u128()?, u16::from_le_bytes(r.take(2)?.try_into().ok()?) as u128]
+            vec![r.int(128)?, r.int(VOLE_CHECK_BITS - 128)?]
         };
-        let d = r.bits(lay.l, lay.l.div_ceil(64))?;
-        let a_tilde = (1..p.dmax).map(|_| r.u128().map(F)).collect::<Option<Vec<_>>>()?;
-        let delta = r.u128()?;
-        let ctr = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
-        let nodes = (0..p.t_open).map(|_| r.take(16).and_then(|b| b.try_into().ok())).collect::<Option<Vec<Seed>>>()?;
-        let hidden_coms = (0..p.tau).map(|_| r.take(32).and_then(|b| b.try_into().ok())).collect::<Option<Vec<Com>>>()?;
-        if !r.0.is_empty() {
+        let d = r.bits(w.l)?;
+        let a_tilde = (1..p.dmax).map(|_| r.int(128).map(F)).collect::<Option<Vec<_>>>()?;
+        let delta = r.int(w.delta)?;
+        let ctr = r.int(w.ctr)? as u32;
+        // Delta fixes the size of the opening.
+        let n_open = p.bavc().open_size(&deltas(&p.bavc(), delta));
+        if n_open > p.t_open {
             return None;
         }
-        Some(Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) })
+        let nodes = (0..n_open).map(|_| r.array()).collect::<Option<Vec<Seed>>>()?;
+        let hidden_coms = (0..p.tau).map(|_| r.array()).collect::<Option<Vec<Com>>>()?;
+        // Exactly the bytes needed, and the padding of the last one is zero.
+        if r.pos.div_ceil(8) != bytes.len() || (r.pos % 8 != 0 && bytes[bytes.len() - 1] >> (r.pos % 8) != 0) {
+            return None;
+        }
+        Some(Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: w })
     }
 }
 
-fn put_bits(out: &mut Vec<u8>, words: &[u64], nbits: usize) {
-    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let nb = nbits.div_ceil(8);
-    out.extend_from_slice(&bytes[..nb]);
-    if !nbits.is_multiple_of(8) {
-        let last = out.len() - 1;
-        out[last] &= (1u8 << (nbits % 8)) - 1;
+/// A bit string, least significant bit of each byte first.
+#[derive(Default)]
+struct Writer {
+    out: Vec<u8>,
+    /// Bits written; the last byte holds `pos % 8` of them.
+    pos: usize,
+}
+
+impl Writer {
+    /// The low `n` bits of `x`, `n <= 64`.
+    fn word(&mut self, x: u64, n: usize) {
+        let x = if n == 64 { x } else { x & ((1 << n) - 1) };
+        let (k, end) = (self.pos % 8, self.pos + n);
+        self.out.resize(end.div_ceil(8), 0);
+        let mut i = self.pos / 8;
+        let mut v = (x as u128) << k;
+        while v != 0 {
+            self.out[i] |= v as u8;
+            v >>= 8;
+            i += 1;
+        }
+        self.pos = end;
+    }
+    fn bits(&mut self, words: &[u64], n: usize) {
+        for (i, &x) in words.iter().enumerate().take(n.div_ceil(64)) {
+            self.word(x, (n - 64 * i).min(64));
+        }
+    }
+    fn int(&mut self, x: u128, n: usize) {
+        self.bits(&[x as u64, (x >> 64) as u64], n);
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        b.iter().for_each(|&x| self.word(x as u64, 8));
+    }
+    fn finish(self) -> Vec<u8> {
+        self.out
     }
 }
 
-struct Reader<'a>(&'a [u8]);
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.0.len() < n {
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl Reader<'_> {
+    /// The next `n <= 64` bits.
+    fn word(&mut self, n: usize) -> Option<u64> {
+        let end = self.pos + n;
+        if end > 8 * self.bytes.len() {
             return None;
         }
-        let (a, b) = self.0.split_at(n);
-        self.0 = b;
+        let (mut v, mut got) = (0u128, 0);
+        let mut i = self.pos / 8;
+        while got < n + self.pos % 8 {
+            v |= (self.bytes[i] as u128) << got;
+            got += 8;
+            i += 1;
+        }
+        let x = (v >> (self.pos % 8)) as u64;
+        self.pos = end;
+        Some(if n == 64 { x } else { x & ((1 << n) - 1) })
+    }
+    fn bits(&mut self, n: usize) -> Option<Vec<u64>> {
+        (0..n.div_ceil(64)).map(|i| self.word((n - 64 * i).min(64))).collect()
+    }
+    fn int(&mut self, n: usize) -> Option<u128> {
+        let w = self.bits(n)?;
+        Some(w[0] as u128 | (w.get(1).copied().unwrap_or(0) as u128) << 64)
+    }
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let mut a = [0u8; N];
+        for x in &mut a {
+            *x = self.word(8)? as u8;
+        }
         Some(a)
-    }
-    fn u128(&mut self) -> Option<u128> {
-        Some(u128::from_le_bytes(self.take(16)?.try_into().ok()?))
-    }
-    /// A bit string of `nbits` bits into `nw` words; padding bits must be zero.
-    fn bits(&mut self, nbits: usize, nw: usize) -> Option<Vec<u64>> {
-        let b = self.take(nbits.div_ceil(8))?;
-        if !nbits.is_multiple_of(8) && b[b.len() - 1] >> (nbits % 8) != 0 {
-            return None;
-        }
-        let mut w = vec![0u64; nw];
-        for (i, &x) in b.iter().enumerate() {
-            w[i / 8] |= (x as u64) << (8 * (i % 8));
-        }
-        Some(w)
     }
 }

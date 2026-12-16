@@ -27,6 +27,7 @@ pub mod vole;
 mod vole_check;
 
 pub use proof::Proof;
+use proof::Widths;
 pub use relation::Relation;
 
 use backends::*;
@@ -63,9 +64,12 @@ pub struct Params {
 impl Params {
     /// Default grinding: 2^8 hashes, as in FAEST-128f. Smaller `tau` grind more, see [`Params::with_tau`].
     pub const W_GRIND: usize = 8;
-    /// Most grinding bits. The counter has 32 bits, so 2^28 hashes, times the openings that `t_open` rejects,
-    /// still find a Delta before it runs out but for a rare restart with fresh randomness.
+    /// Most grinding bits. The counter has at most 32 bits (it is hashed as a `u32`), so 2^28 hashes, times the
+    /// openings that `t_open` rejects, still find a Delta before it runs out but for a rare restart with fresh
+    /// randomness.
     pub const MAX_W_GRIND: usize = 28;
+    /// Bits of the grinding counter beyond `w_grind`, see [`Params::ctr_bits`].
+    pub const CTR_SLACK: usize = 16;
     /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
     pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 95, dmax: 10, crt: true };
     /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like), 12 grinding bits.
@@ -125,7 +129,25 @@ impl Params {
         (128 - self.w_grind).div_ceil(self.tau)
     }
 
-    /// The vector commitment: `128 - w_grind` bits of Delta split over `tau` vectors.
+    /// Bits of the grinding counter in the proof: `w_grind + 16`, at most 32. A counter passes with
+    /// probability 2^-w_grind times the share of openings within `t_open` (at least 2^-6.4 in the tuned
+    /// settings), so all of them fail with probability below e^-140 up to `w_grind = 24` and about e^-10 at
+    /// 28. The prover then starts over with fresh randomness.
+    pub fn ctr_bits(&self) -> usize {
+        (self.w_grind + Self::CTR_SLACK).min(32)
+    }
+
+    /// Bits of Delta that the vectors cover: the low `128 - w_grind`; the top `w_grind` are the grinding bits.
+    fn delta_bits(&self) -> usize {
+        128 - self.w_grind
+    }
+
+    /// The covered bits of a challenge: Delta without its grinding bits.
+    fn delta_low(&self, delta: u128) -> u128 {
+        if self.delta_bits() >= 128 { delta } else { delta & ((1 << self.delta_bits()) - 1) }
+    }
+
+    /// The vector commitment: the covered bits of Delta split over `tau` vectors.
     fn bavc(&self) -> Bavc {
         Bavc::new(self.tau, 128 - self.w_grind)
     }
@@ -461,7 +483,9 @@ fn prove_with<R: Relation>(
     // The hashes are computed 64 at a time, and the first hit in counter order wins, as in a serial loop.
     // The first 2^10 counters run on this thread, as a few hundred hashes are not worth waking the others;
     // then batches go to the pool, each twice the last, up to 2^16 counters, so that little work is wasted.
+    // The counters end at 2^ctr_bits (at least 2^16, a multiple of every batch).
     const RUN: u64 = 64;
+    let end = 1u64 << p.ctr_bits();
     let key = tr.delta_key();
     let hit = |lo: u64| {
         let mut d = [0u128; RUN as usize];
@@ -470,12 +494,12 @@ fn prove_with<R: Relation>(
     };
     let mut found = (0..1 << 10).step_by(RUN as usize).find_map(hit);
     let (mut lo, mut batch) = (1u64 << 10, 1u64 << 10);
-    while found.is_none() && lo < 1 << 32 {
+    while found.is_none() && lo < end {
         found = (0..batch / RUN).into_par_iter().map(|r| lo + r * RUN).filter_map(hit).find_first(|_| true);
         lo += batch;
-        batch = (2 * batch).min(1 << 16);
+        batch = (2 * batch).min(1 << 16).min(end - lo);
     }
-    // If all 2^32 counters fail (rare, and only near the largest `w_grind`), start over with fresh randomness;
+    // If all counters fail (rare, and only near the largest `w_grind`), start over with fresh randomness;
     // repeated failures mean that `t_open` is out of reach. The boxed pass keeps the recursion at one instance.
     let Some((ctr, delta)) = found else {
         assert!(restarts < 8, "grinding keeps exhausting the counter: t_open {} is too small", p.t_open);
@@ -485,12 +509,13 @@ fn prove_with<R: Relation>(
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);
-    let (mut nodes, hidden) = bavc.open(&root, &iv, &ds);
-    nodes.resize(p.t_open, [0u8; 16]);
+    let (nodes, hidden) = bavc.open(&root, &iv, &ds);
     let hidden_coms = hidden.iter().enumerate().map(|(i, s)| leaf_com(&iv, i, ds[i], s)).collect();
     let a_tilde = a_tilde[1..].to_vec();
-    let nmult = p.crt_tables().map_or(0, |c| c.nmult());
-    Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: (lay.l, lay.nc, nmult) }
+    let nbits = Widths::new(p, &lay);
+    // The proof keeps the covered bits of Delta: the grinding bits are zero, and the verifier recomputes the rest.
+    let delta = p.delta_low(delta);
+    Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits }
 }
 
 /// Verifies a proof for the relation `rel`, bound to `msg`, under the parameters `p`.
@@ -501,7 +526,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     let circuit = Circuit::get(rel, p.dmax, true);
     let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
-    if pf.corrections.len() != p.tau - 1 || pf.nodes.len() != p.t_open || pf.a_tilde.len() != p.dmax - 1
+    if pf.corrections.len() != p.tau - 1 || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
         || (!p.crt && pf.u_tilde[1] >> 16 != 0)
         || pf.d.len() != lay.l.div_ceil(64) || pf.corrections.iter().any(|c| c.len() != lay.nw)
@@ -509,20 +534,22 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     {
         return false;
     }
-    let delta = pf.delta;
-    if !ground(p, delta) {
+    // Delta comes as its covered bits alone (the field lifts them with CRT), and the counter within its bits:
+    // a proof has one encoding.
+    let dp = pf.delta;
+    if p.delta_low(dp) != dp || pf.ctr as u64 >> p.ctr_bits() != 0 {
         return false;
     }
-    let ds = deltas(&bavc, delta);
+    let ds = deltas(&bavc, dp);
 
-    // Rebuild the tree; the padding of the opening must be zero.
+    // Rebuild the tree from exactly the seeds that Delta needs.
     let n_open = bavc.open_size(&ds);
-    if n_open > p.t_open || pf.nodes[n_open..].iter().any(|s| *s != [0u8; 16]) {
+    if n_open > p.t_open || pf.nodes.len() != n_open {
         return false;
     }
     let mut tr = Transcript::new(p, rel, msg, &pf.iv_pre);
     let iv = tr.iv();
-    let Some(open) = bavc.opening(&pf.nodes[..n_open], &ds) else {
+    let Some(open) = bavc.opening(&pf.nodes, &ds) else {
         return false;
     };
 
@@ -545,7 +572,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     tr.absorb(&h_com);
     tr.absorb_words(&pf.corrections.iter().chain(&pf.cmult).flatten().copied().collect::<Vec<_>>());
     let rows = vole_rows(p, &cols, &lay);
-    let dl = F(p.crt_tables().map_or(delta, |c| c.lift(delta)));
+    let dl = F(p.crt_tables().map_or(dp, |c| c.lift(dp)));
     let nm = p.dmax - 1;
 
     // The verifier's side of the field masks.
@@ -557,7 +584,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
             let gates: Vec<(u32, u128)> = (0..).zip(c.labels(&label_cols(&cols, &lay, c.n_delta))).collect();
             let mut he = vec![0u32; gates.len()];
             hash::mask_hashes(&iv, &gates, &mut he);
-            let h: Vec<(u32, bool)> = he.into_iter().enumerate().map(|(e, he)| (he, c.right(e, delta))).collect();
+            let h: Vec<(u32, bool)> = he.into_iter().enumerate().map(|(e, he)| (he, c.right(e, dp))).collect();
             (0..nm + 4)
                 .map(|m| {
                     let mut gq = vec![0u64; c.nmult().div_ceil(64)];
@@ -585,7 +612,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
         // Column by column, shifted by u_tilde where Delta has a 1.
         let mut vt = vole_hashes(&cols.iter().map(|c| &c[..]).collect::<Vec<_>>(), &lay, &key);
         for (gb, h) in vt.iter_mut().enumerate() {
-            if (delta >> gb) & 1 == 1 {
+            if (dp >> gb) & 1 == 1 {
                 h[0] ^= pf.u_tilde[0];
                 h[1] ^= pf.u_tilde[1];
             }
@@ -620,5 +647,6 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     for a in &pf.a_tilde {
         tr.absorb(&a.0.to_le_bytes());
     }
-    delta_challenge(&tr.delta_key(), pf.ctr) == delta
+    let c = delta_challenge(&tr.delta_key(), pf.ctr);
+    ground(p, c) && p.delta_low(c) == dp
 }
