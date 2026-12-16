@@ -78,21 +78,23 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 
 ## Parameters
 
-Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments. As in FAEST v2, the prover grinds: the top `w_grind` bits of `Delta` must be zero, which costs about 2^w_grind hashes, and the vectors only cover the other `128 - w_grind` bits. Each extra bit halves the leaves, so smaller `tau` grind more: `w_grind` is the one of 8, 12, 16, 20 and 24 with the fastest prover.
+Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments. As in FAEST v2, the prover grinds: the top `w_grind` bits of `Delta` must be zero, which costs about 2^w_grind hashes, and the vectors only cover the other `128 - w_grind` bits. Each extra bit halves the leaves, so smaller `tau` grind more.
 
 | Setting | Vectors `tau` | `w_grind` | Leaves per vector | `t_open` | Degree | CRT masks |
 |---|---|---|---|---|---|---|
-| `Params::with_tau(22)` | 22 | 8 | 2^5 to 2^6 | 104 | 6 | no |
-| `Params::FAST` | 16 | 8 | 2^7 to 2^8 | 110 | 6 | yes |
-| `Params::SMALL` | 11 | 12 | 2^10 to 2^11 | 108 | 6 | yes |
-| `Params::with_tau(10)` | 10 | 12 | 2^11 to 2^12 | 109 | 6 | yes |
-| `Params::with_tau(8)` | 8 | 16 | 2^14 | 106 | 6 | yes |
-| `Params::with_tau(7)` | 7 | 16 | 2^16 | 107 | 6 | yes |
-| `Params::with_tau(6)` | 6 | 20 | 2^18 | 104 | 6 | yes |
-| `Params::with_tau(5)` | 5 | 24 | 2^20 to 2^21 | 101 | 6 | yes |
-| `Params::with_tau(4)` | 4 | 24 | 2^26 | 101 | 6 | yes |
+| `Params::with_tau(22)` | 22 | 8 | 2^5 to 2^6 | 90 | 10 | no |
+| `Params::FAST` | 16 | 8 | 2^7 to 2^8 | 95 | 10 | yes |
+| `Params::SMALL` | 11 | 12 | 2^10 to 2^11 | 103 | 10 | yes |
+| `Params::with_tau(10)` | 10 | 13 | 2^11 to 2^12 | 104 | 10 | yes |
+| `Params::with_tau(8)` | 8 | 16 | 2^14 | 104 | 10 | yes |
+| `Params::with_tau(7)` | 7 | 18 | 2^15 to 2^16 | 105 | 10 | yes |
+| `Params::with_tau(6)` | 6 | 20 | 2^18 | 103 | 10 | yes |
+| `Params::with_tau(5)` | 5 | 24 | 2^20 to 2^21 | 101 | 10 | yes |
+| `Params::with_tau(4)` | 4 | 28 | 2^25 | 98 | 10 | yes |
 
-`t_open` caps the seeds an opening reveals. 110 at 16 vectors is FAEST-128f's value; the others were picked by simulation: the median opening, which every other `Delta` meets, so grinding costs about 2^(w_grind + 1) hashes. Grinding runs in parallel batches and keeps the first counter that works.
+`t_open` caps the seeds an opening reveals; the prover also grinds until the opening of `Delta` fits. Each seed less saves 16 bytes and each grinding bit more about one seed, so both trade prover time for size. The table takes, for each `tau`, the smallest proof whose prover stays within about 10% of the fastest pair, in a cost model of the prover (leaves, grinding hashes and the fixed cost of the circuit) and the simulated distribution of the opening sizes. On a 4-core AVX-512 Xeon a leaf costs about 9 grinding hashes for SHA-256 and 13 for SHA-512; on an Apple M4, whose BLAKE3 is 4 lanes wide against 16, it is assumed to cost about 6 to 8. The model was run at 8 and 12 and the table takes pairs that are good at both. A seed below the median opening costs only 0.6 to 0.8 bits of grinding, against one bit for a grinding bit, so `t_open` sits below the median, deep in the tail at `tau >= 16` where grinding is nearly free next to the rest of the proof (FAEST-128f's 110 becomes 95 at `tau = 16`). Grinding runs in parallel batches and keeps the first counter that works.
+
+`w_grind` goes up to 28. The grinding counter has 32 bits; in the rare case that all of them fail, the prover starts over with fresh randomness.
 
 `Params::crt` switches the CRT masks on. They need a distinct irreducible for every vector, and 22 vectors would need 12 of degree 5 where only 6 exist, so `with_tau(22)` keeps FAEST v2's masks: each of them takes 128 committed bits, and the VOLE check is v2's 144-bit VOLEHash. `Params::crt_supported` tells which settings allow CRT.
 
@@ -100,7 +102,7 @@ Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments
 
 ## Benchmarks
 
-Apple M4 Pro, 30-character minikey, medians of 11 runs:
+Apple M4 Pro, 30-character minikey, medians of 11 runs, at degree 6 (the default before degree 10):
 
 | Vectors | Leaves per vector | Degree | Committed bits | Prove | Verify | Proof | Peak RSS |
 |---|---|---|---|---|---|---|---|
@@ -115,14 +117,14 @@ Apple M4 Pro, 30-character minikey, medians of 11 runs:
 | 4 | 2^26 | 6 | 7 328 | 9.5 s | 9.4 s | 5.8 KiB | 7.3 MiB |
 | 16, degree 2 | 2^7 to 2^8 | 2 | 22 418 | 5.5 ms | 3.6 ms | 46.6 KiB | 5.8 MiB |
 
-With `dmax = 10` (`Params { dmax: 10, ..p }`) the circuit commits 5 561 bits and every proof is 13 to 19% smaller, at about the same time: up to 0.8 ms slower at `tau >= 7`, faster below.
+With `dmax = 10`, now the default, the circuit commits 5 561 bits and every proof is 13 to 19% smaller (21 to 24% for the SHA-512 relation, 19.6 K -> 14.8 K bits), at about the same time: degree 8 saves almost nothing (7 080 bits), and with the faster engine degree 10 proves and verifies as fast as degree 6 within noise on a 4-core Xeon. `Params { dmax: 6, ..p }` gives back the old setting and 0.7 more bits of soundness.
 
 | Vectors | 22 | 16 | 11 | 10 | 8 | 7 | 6 | 5 | 4 |
 |---|---|---|---|---|---|---|---|---|---|
 | Proof, degree 10 | 20.9 KiB | 14.1 KiB | 10.4 KiB | 9.7 KiB | 8.2 KiB | 7.5 KiB | 6.7 KiB | 5.9 KiB | 5.2 KiB |
 | Prove, degree 10 | 3.7 ms | 4.0 ms | 4.5 ms | 4.9 ms | 8.6 ms | 20 ms | 63 ms | 0.42 s | 8.6 s |
 
-Prove times at `tau <= 6` vary from run to run, because the number of grinding hashes does: `tau = 5` grinds about 2^25 of them, and takes about half a second in all. 24 bits is the most `Params` allows, so below `tau = 5` the vectors grow fast: `tau = 4` expands 2^28 leaves.
+Prove times at `tau <= 6` vary from run to run, because the number of grinding hashes does: `tau = 5` grinds about 2^25 of them, and takes about half a second in all. `tau = 4` grinds 28 bits and expands 2^27 leaves.
 
 Memory does not grow with the vectors. The tree is walked depth-first, in up to 1024 subtrees in parallel; each thread keeps a path of seeds, a batch of 2048 leaf seeds and eight partial sums of the vector it is expanding, and the leaf commitments are hashed as they come. About 4 MiB of every figure is the idle process with its thread pool; with one thread (`RAYON_NUM_THREADS=1`) every setting stays near 5 MiB. The prover's and the verifier's passes run the gadgets directly, a few field elements a wire. A circuit of at most 2^19 gates (the hashes) that runs a third time in one process is then recorded as a tape of 20 bytes a gate, a few MiB, whose passes are 2-3x as fast; the BIP32 hops and the relation on a private key (46M gates, which would take 1.8 GiB to record) always run directly, the latter within about 50 MiB.
 
@@ -144,11 +146,11 @@ cargo run --release --bin bench -- hash160 11      # a relation of the pq-recove
 
 - **Not audited.** The code has no constant-time care. The tests are not a soundness proof.
 - **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1, and the commitment, masks and VOLE check follow FAEST v3. Four departures have no proof here:
-  - the constraint check goes up to degree 6, or 10 as an option. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
+  - the constraint check goes up to degree 10, or 6 as an option. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
   - the VOLE check hashes about 7.5 K elements, while FAEST v3 proves its bound up to 2^12. The same argument gives a hash error near 2^-508 instead of 2^-512, and a consistency error near 2^-150 instead of 2^-154;
-  - grinding goes up to 24 bits, against 7 to 8 in FAEST-128. A cheating prover still needs about 2^(128 - w_grind) tries at 2^w_grind hashes each, so 2^128 hash calls, but at `tau <= 5` only 104 bits of that come from the challenge and the rest is BLAKE3 work;
+  - grinding goes up to 28 bits, against 7 to 8 in FAEST-128. A cheating prover still needs about 2^(128 - w_grind) tries at 2^w_grind hashes each, so 2^128 hash calls, but at `tau = 4` only 100 bits of that come from the challenge and the rest is BLAKE3 work;
   - the free-XOR labels are 128 dedicated random rows rather than witness bits, and H5 is built on BLAKE3. The CRT gate set is FAEST v3's lambda = 128 set, with the recombination solved by linear algebra rather than taken from the spec's tables.
-- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^125.4 at degree 6 and 2^124.7 at degree 10, for every `tau`. This is a few bits short of 128.
+- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^124.7 at degree 10 (the default) and 2^125.4 at degree 6, for every `tau`. This is a few bits short of 128.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 

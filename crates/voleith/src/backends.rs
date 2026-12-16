@@ -19,7 +19,7 @@ use crate::gf::{wide_each, Clmul, Wide, F};
 use crate::Relation;
 use voleith_gadgets::{Core, Ctx};
 
-/// Largest supported degree budget. The defaults use 6; 10 gives smaller proofs for the hashes, and the
+/// Largest supported degree budget. The settings use 10, which commits the fewest bits for the hashes; the
 /// multiplications of the relation on the private key gain up to 24.
 pub const DMAX: usize = 24;
 

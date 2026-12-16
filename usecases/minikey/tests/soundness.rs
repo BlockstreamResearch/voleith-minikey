@@ -7,7 +7,7 @@ use voleith_relations::Sha256Preimage;
 use voleith_minikey::{layout, prove, prove_with_witness, verify, witness, Error, Params, Proof, Statement};
 
 const WIKI: &[u8] = b"S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy";
-const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 10, ..Params::FAST }];
+const PARAMS: [Params; 4] = [Params::FAST, Params::SMALL, Params { crt: false, ..Params::FAST }, Params { dmax: 6, ..Params::FAST }];
 
 fn sk_of(m: &[u8]) -> [u8; 32] {
     derive_sk(m).unwrap()
@@ -191,7 +191,7 @@ fn tampered_proofs_are_rejected() {
         ("Delta, grinding bits", Box::new(|q| q.delta ^= 1 << 127)),
         ("grinding counter", Box::new(|q| q.ctr ^= 1)),
         ("opening seed", Box::new(|q| q.nodes[4][2] ^= 1)),
-        ("opening padding", Box::new(|q| q.nodes[109][0] ^= 1)),
+        ("last opening seed", Box::new(|q| q.nodes.last_mut().unwrap()[0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
         ("missing hidden leaf commitment", Box::new(|q| { q.hidden_coms.pop(); })),
         ("missing opening seed", Box::new(|q| { q.nodes.pop(); })),
@@ -201,6 +201,12 @@ fn tampered_proofs_are_rejected() {
         f(&mut q);
         assert!(!verify(&p, &st, &q), "tampered {what} accepted");
     }
+    // The padding of the opening must stay zero. A strict t_open often leaves none, so take a proof that has some.
+    let (st, mut q) = (1..).map(|m| prove(&p, WIKI, &[m; 32]).unwrap()).find(|(_, q)| q.nodes.last() == Some(&[0; 16])).unwrap();
+    assert!(verify(&p, &st, &q));
+    let pad = q.nodes.iter().rposition(|s| *s != [0; 16]).unwrap() + 1;
+    q.nodes[pad][0] ^= 1;
+    assert!(!verify(&p, &st, &q), "tampered opening padding accepted");
 }
 
 #[test]
@@ -237,6 +243,7 @@ fn parameter_selection() {
     assert!(Proof::from_bytes(&Params { tau: 1, ..Params::FAST }, &st, &pf.to_bytes()).is_none());
     assert!(!verify(&Params { w_grind: 7, ..Params::FAST }, &st, &pf), "accepted under other grinding");
     assert!(!Params { tau: 121, w_grind: 8, ..Params::FAST }.is_valid());
+    assert!(!Params { w_grind: Params::MAX_W_GRIND + 1, ..Params::with_tau(4).unwrap() }.is_valid());
     // tau = 22 has no CRT moduli and falls back to plain bits.
     assert!(!Params::with_tau(22).unwrap().crt);
     assert!(!Params { tau: 22, ..Params::FAST }.is_valid());
@@ -312,7 +319,7 @@ fn several_flipped_bits_are_caught() {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (state >> 33) as usize
     };
-    for p in [Params::FAST, Params { dmax: 10, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
+    for p in [Params::FAST, Params { dmax: 6, ..Params::FAST }, Params { dmax: 2, ..Params::FAST }] {
         let (w, _, _) = witness(&p, WIKI, 30, &sk);
         for _ in 0..3000 {
             let mut bad = w.clone();

@@ -54,7 +54,7 @@ fn circuit_matches_reference() {
 #[test]
 fn honest_proofs_verify_and_are_bound() {
     let msg = [0x42u8; 32];
-    let settings = [Params::FAST, Params { dmax: 10, ..Params::SMALL }, Params { crt: false, ..Params::FAST }];
+    let settings = [Params::FAST, Params { dmax: 6, ..Params::SMALL }, Params { crt: false, ..Params::FAST }];
     for (n, p) in settings.into_iter().enumerate() {
         for relation in RELATIONS {
             for index in [3, HARDENED + 3] {
@@ -174,7 +174,7 @@ fn every_committed_bit_is_constrained() {
     for (n, (relation, p)) in [
         (Kind::Bip32Midstate, Params::FAST),
         (Kind::Bip32, Params::FAST),
-        (Kind::Bip32, Params { dmax: 10, ..Params::FAST }),
+        (Kind::Bip32, Params { dmax: 6, ..Params::FAST }),
         (Kind::Bip32Midstate, Params { dmax: 16, ..Params::FAST }),
     ]
     .into_iter()
@@ -198,7 +198,7 @@ fn every_committed_bit_is_constrained() {
 #[test]
 fn cheating_witness_is_rejected() {
     let msg = [3u8; 32];
-    for (relation, p) in [(Kind::Bip32, Params::FAST), (Kind::Bip32Midstate, Params { dmax: 10, ..Params::SMALL })] {
+    for (relation, p) in [(Kind::Bip32, Params::FAST), (Kind::Bip32Midstate, Params { dmax: 6, ..Params::SMALL })] {
         let (key, chain) = child_of(8, 4);
         let target = Target::bip32(relation, &key);
         let wit = witness_of(relation == Kind::Bip32Midstate, &chain);
@@ -255,7 +255,7 @@ fn hardened_circuit_matches_reference() {
 #[test]
 fn hardened_proofs_verify_and_are_bound() {
     let msg = [0x42u8; 32];
-    for (n, p) in [Params::FAST, Params { dmax: 10, ..Params::SMALL }, Params { crt: false, ..Params::FAST }].into_iter().enumerate() {
+    for (n, p) in [Params::FAST, Params { dmax: 6, ..Params::SMALL }, Params { crt: false, ..Params::FAST }].into_iter().enumerate() {
         for relation in HARDENED_RELATIONS {
             let index = HARDENED + 5;
             let (parent, chain) = wallet(50 + n as u32);
@@ -298,7 +298,7 @@ fn hardened_committed_bits_are_constrained() {
     for (n, (relation, p)) in [
         (Kind::Bip32HardenedMidstate, Params::FAST),
         (Kind::Bip32Hardened, Params::FAST),
-        (Kind::Bip32HardenedMidstate, Params { dmax: 10, ..Params::FAST }),
+        (Kind::Bip32HardenedMidstate, Params { dmax: 6, ..Params::FAST }),
     ]
     .into_iter()
     .enumerate()
@@ -357,7 +357,7 @@ fn master_digest_experiment() {
         assert!(!witness(&p, &d, 0, &Target::MasterDigest(other)).2, "circuit accepts another master key");
     });
     let msg = [9u8; 32];
-    for p in [Params::FAST, Params::SMALL, Params { dmax: 10, ..Params::FAST }] {
+    for p in [Params::FAST, Params::SMALL, Params { dmax: 6, ..Params::FAST }] {
         let (st, pf) = prove_master(&p, &[3u8; 64], &msg).unwrap();
         assert!(verify(&p, &st, &pf));
         assert_eq!(st.target.hash160(), hash160(&public_key(st.target.bytes().try_into().unwrap(), true).unwrap()));
@@ -377,7 +377,7 @@ fn master_digest_experiment() {
 fn master_digest_committed_bits_are_constrained() {
     let d = master_digest(&[5u8; 32]);
     let target = Target::MasterDigest(master_from_digest(&d).0);
-    for p in [Params::FAST, Params { dmax: 10, ..Params::FAST }] {
+    for p in [Params::FAST, Params { dmax: 6, ..Params::FAST }] {
         let (w, _, ok) = witness(&p, &d, 0, &target);
         assert!(ok);
         assert_eq!(violations(&p, &w, &target), 0);

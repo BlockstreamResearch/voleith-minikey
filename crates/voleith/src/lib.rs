@@ -51,7 +51,8 @@ pub struct Params {
     /// Most seeds an opening may reveal. The prover rejects a Delta whose opening needs more.
     /// Lower means smaller proofs and more hashing; at most `128 - w_grind`.
     pub t_open: usize,
-    /// Degree budget of the constraints, 2 to 10. The settings use 6; 10 gives smaller proofs.
+    /// Degree budget of the constraints, 2 to 24. The settings use 10, which commits the fewest bits for the hashes;
+    /// each doubling costs one bit of soundness (see the README).
     pub dmax: usize,
     /// FAEST v3's CRT construction: vector `i` works modulo its own irreducible and Delta is
     /// the CRT lift of the vectors' challenges. Needs enough irreducibles of the vector
@@ -62,33 +63,37 @@ pub struct Params {
 impl Params {
     /// Default grinding: 2^8 hashes, as in FAEST-128f. Smaller `tau` grind more, see [`Params::with_tau`].
     pub const W_GRIND: usize = 8;
+    /// Most grinding bits. The counter has 32 bits, so 2^28 hashes, times the openings that `t_open` rejects,
+    /// still find a Delta before it runs out but for a rare restart with fresh randomness.
+    pub const MAX_W_GRIND: usize = 28;
     /// Fastest of the 128-bit settings: 16 vectors of 2^7-2^8 leaves (FAEST-128f-like).
-    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 110, dmax: 6, crt: true };
+    pub const FAST: Params = Params { tau: 16, w_grind: Self::W_GRIND, t_open: 95, dmax: 10, crt: true };
     /// Smaller proofs, slower: 11 vectors of 2^10-2^11 leaves (FAEST-128s-like), 12 grinding bits.
-    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 108, dmax: 6, crt: true };
-    /// Numbers of vectors with a benchmarked degree-6 setting, from the fastest prover and
+    pub const SMALL: Params = Params { tau: 11, w_grind: 12, t_open: 103, dmax: 10, crt: true };
+    /// Numbers of vectors with a benchmarked setting, from the fastest prover and
     /// largest proof to the slowest prover and smallest proof. Memory does not depend on it, but time does:
-    /// 5 vectors take under a second and 4 about 16 s.
+    /// 5 vectors take under a second and 4 several seconds.
     pub const TAUS: [usize; 9] = [22, 16, 11, 10, 8, 7, 6, 5, 4];
 
-    /// The degree-6 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
-    /// For [`Params::TAUS`], `w_grind` and `t_open` are tuned: smaller `tau` grind more, which halves the
-    /// vectors per extra bit, and `t_open` is about the median opening, so grinding retries twice on average.
+    /// The degree-10 setting with `tau` vectors (any `tau` in `4..=120`), with CRT whenever `tau` allows it.
+    /// For [`Params::TAUS`], `w_grind` and `t_open` are tuned: each grinding bit halves the vectors and each
+    /// seed less in `t_open` saves 16 bytes, and the pair gives the smallest proof whose prover stays within
+    /// about 10% of the fastest one for that `tau` (see the README).
     /// Other values of `tau` use the default grinding and never reject an opening.
     pub fn with_tau(tau: usize) -> Option<Params> {
         let (w_grind, t_open) = match tau {
-            22 => (8, 104),
-            16 => (8, 110),
-            11 => (12, 108),
-            10 => (12, 109),
-            8 => (16, 106),
-            7 => (16, 107),
-            6 => (20, 104),
+            22 => (8, 90),
+            16 => (8, 95),
+            11 => (12, 103),
+            10 => (13, 104),
+            8 => (16, 104),
+            7 => (18, 105),
+            6 => (20, 103),
             5 => (24, 101),
-            4 => (24, 101),
+            4 => (28, 98),
             _ => (Self::W_GRIND, 128 - Self::W_GRIND),
         };
-        let p = Params { tau, w_grind, t_open, dmax: 6, crt: false };
+        let p = Params { tau, w_grind, t_open, dmax: 10, crt: false };
         if !p.is_valid() {
             return None;
         }
@@ -97,19 +102,19 @@ impl Params {
 
     /// Whether `tau` vectors and `w_grind` grinding bits allow the CRT construction.
     pub fn crt_supported(tau: usize, w_grind: usize) -> bool {
-        w_grind <= 24 && tau >= 4 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
+        w_grind <= Self::MAX_W_GRIND && tau >= 4 && tau <= 128 - w_grind && crt::Crt::get(tau, w_grind).is_some()
     }
 
     fn crt_tables(&self) -> Option<std::sync::Arc<crt::Crt>> {
         if self.crt { crt::Crt::get(self.tau, self.w_grind) } else { None }
     }
 
-    /// Whether the parameters are supported: `w_grind <= 24`, `4 <= tau <= 128 - w_grind`,
+    /// Whether the parameters are supported: `w_grind <= 28`, `4 <= tau <= 128 - w_grind`,
     /// `t_open <= 128 - w_grind`, `2 <= dmax <= 24`, and `crt` only
     /// where [`Params::crt_supported`]. All give a 128-bit Delta.
     /// A `t_open` far below the typical opening makes proving slow.
     pub fn is_valid(&self) -> bool {
-        self.w_grind <= 24 && self.tau >= 4 && self.tau <= 128 - self.w_grind
+        self.w_grind <= Self::MAX_W_GRIND && self.tau >= 4 && self.tau <= 128 - self.w_grind
             && self.t_open <= 128 - self.w_grind
             && self.dmax >= 2 && self.dmax <= DMAX
             && (!self.crt || Self::crt_supported(self.tau, self.w_grind))
@@ -380,7 +385,7 @@ pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 
     assert!(p.is_valid(), "unsupported parameters {p:?}");
     assert!(rel.is_valid(), "unsupported relation instance");
     let (circuit, built) = Circuit::get_with(rel, p.dmax, Some(witness), true);
-    prove_with(p, rel, &circuit, msg, || {
+    prove_with(p, rel, &circuit, msg, 0, || {
         let (w, ok) = built.unwrap_or_else(|| {
             let v = backends::values(rel, p.dmax, Some(witness));
             (v.w, v.ok)
@@ -397,12 +402,14 @@ pub fn prove<R: Relation>(p: &Params, rel: &R, witness: &R::Witness, msg: &[u8; 
 pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: Vec<bool>) -> Proof {
     let circuit = Circuit::get(rel, p.dmax, true);
     assert_eq!(w.len(), circuit.n_bits, "one value per committed bit");
-    prove_with(p, rel, &circuit, msg, || w)
+    prove_with(p, rel, &circuit, msg, 0, || w)
 }
 
 /// The prover, given the pass that gives the committed bits: it runs on this thread while the pool builds
-/// the VOLE, which does not need them.
-fn prove_with<R: Relation>(p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32], w: impl FnOnce() -> Vec<bool>) -> Proof {
+/// the VOLE, which does not need them. `restarts` counts the earlier attempts whose grinding failed.
+fn prove_with<R: Relation>(
+    p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32], restarts: u32, w: impl FnOnce() -> Vec<bool>,
+) -> Proof {
     let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
     let mut rng = rand::rng();
@@ -468,7 +475,13 @@ fn prove_with<R: Relation>(p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32
         lo += batch;
         batch = (2 * batch).min(1 << 16);
     }
-    let (ctr, delta) = found.expect("grinding exhausted the counter");
+    // If all 2^32 counters fail (rare, and only near the largest `w_grind`), start over with fresh randomness;
+    // repeated failures mean that `t_open` is out of reach. The boxed pass keeps the recursion at one instance.
+    let Some((ctr, delta)) = found else {
+        assert!(restarts < 8, "grinding keeps exhausting the counter: t_open {} is too small", p.t_open);
+        let w: Box<dyn FnOnce() -> Vec<bool>> = Box::new(move || w);
+        return prove_with(p, rel, circuit, msg, restarts + 1, w);
+    };
 
     // 5. Open all leaves but Delta_i.
     let ds = deltas(&bavc, delta);
