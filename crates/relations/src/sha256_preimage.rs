@@ -21,6 +21,11 @@ impl Relation for Sha256Preimage {
     type Witness = [u8];
     /// Kept from the minikey prover, so that its proofs stay valid.
     const DOMAIN: &'static [u8] = b"minikey-voleith v2";
+    /// The middle of the circuit is about round 30 of the compression: words that depend on every message
+    /// word, and that the public digest does not give without the message (unlike the last rounds).
+    fn witness_labels(&self) -> bool {
+        true
+    }
 
     fn public_inputs(&self) -> Vec<u8> {
         let mut out = (self.len as u64).to_le_bytes().to_vec();

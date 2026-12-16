@@ -58,6 +58,9 @@ impl Relation for Statement {
     fn is_valid(&self) -> bool {
         minikey::is_valid_len(self.minikey_len) && self.relation().is_valid()
     }
+    fn witness_labels(&self) -> bool {
+        self.relation().witness_labels()
+    }
     fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, witness: Option<&[u8]>) {
         self.relation().synthesize(ctx, witness)
     }

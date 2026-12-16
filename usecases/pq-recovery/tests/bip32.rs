@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use voleith_pq_recovery::bip32::{ckd_priv, hardened_witness_of, hmac_sha512, master_digest, master_from_digest, public_key, witness_of, ChildKey, HardenedKey, HARDENED};
 use voleith_gadgets::{Core, Ctx};
 use voleith_pq_recovery::pubkey::hash160;
-use voleith_pq_recovery::{prove, prove_bip32, prove_master, prove_with_witness, synthesize, verify, witness, Error, Kind, Params, Proof, Statement, Target};
+use voleith_pq_recovery::{layout, prove, prove_bip32, prove_master, prove_with_witness, synthesize, verify, witness, Error, Kind, Params, Proof, Statement, Target};
 
 const RELATIONS: [Kind; 2] = [Kind::Bip32, Kind::Bip32Midstate];
 const ORDER: [u8; 32] = [
@@ -370,6 +370,21 @@ fn master_digest_experiment() {
         assert!(!verify(&p, &Statement { target: Target::MasterDigest([0; 32]), ..st }, &pf));
         assert!(!verify(&p, &Statement { target: Target::MasterDigest(ORDER), ..st }, &pf));
     }
+}
+
+/// The experiment takes the free-XOR labels of the CRT masks from 128 committed bits in the middle of its
+/// circuit; a hop keeps dedicated label rows.
+#[test]
+fn master_digest_labels_are_witness_rows() {
+    let d = master_digest(&[5u8; 32]);
+    let target = Target::MasterDigest(master_from_digest(&d).0);
+    let lay = layout(&Params::FAST, 0, &target);
+    assert_eq!((lay.w0, lay.nc), (0, lay.l));
+    assert!(lay.lab + 128 > lay.l / 2 && lay.lab + 128 <= lay.l);
+    let (child, _) = ckd_priv(&[1; 32], &[2; 32], 0).unwrap();
+    let hop = Target::bip32(Kind::Bip32, &ChildKey { child, parent: [1; 32], index: 0 });
+    let lay = layout(&Params::FAST, 0, &hop);
+    assert_eq!((lay.w0, lay.lab, lay.nc), (128, 0, lay.l + 128));
 }
 
 /// Every committed bit of the experiment's circuit is constrained, and a proof from a flipped assignment fails.

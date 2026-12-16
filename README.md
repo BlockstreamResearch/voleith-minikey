@@ -40,8 +40,8 @@ assert!(verify(&p, &statement, &proof));
 ## How it works
 
 1. **Commit.** The prover builds one GGM tree whose leaves are interleaved over `tau` vectors of about `2^((128 - w_grind)/tau)` leaves each. It commits to every leaf with BLAKE3 and expands every leaf with AES-CTR under a per-proof IV and a per-use tweak. The tree is walked depth-first and never stored. The vectors give one VOLE over GF(2^128): for each committed bit `u_j` the prover holds `v_j`, and the verifier will hold `q_j = v_j + u_j * Delta`.
-2. **Masks.** The checks below need random field elements `u` with VOLE tags. As in FAEST v3, vector `i` works modulo its own irreducible polynomial `M_i` and `Delta` is the CRT lift of the vectors' challenges, so the vectors give `u * Delta` modulo every `M_i` for free. The rest of the product comes from 312 AND gates, each evaluated free-XOR style on 128 random label rows with one correction bit per mask.
-3. **Consistency.** FAEST v3's VOLEHash, a 4 x 128-bit universal hash over GF(2^128) hidden by four masks, shows that all vectors carry the same committed bits, labels and masks.
+2. **Masks.** The checks below need random field elements `u` with VOLE tags. As in FAEST v3, vector `i` works modulo its own irreducible polynomial `M_i` and `Delta` is the CRT lift of the vectors' challenges, so the vectors give `u * Delta` modulo every `M_i` for free. The rest of the product comes from 312 AND gates, each evaluated free-XOR style with one correction bit per mask. As FAEST v3 takes its labels from the first 128 rows of the AES key, the labels here are the VOLE's random bits on 128 committed rows from the middle of the circuit (about round 30 of SHA-256, round 40 of SHA-512), so they cost no proof bits. A relation opts in with `Relation::witness_labels` (minikey and the BIP32 master digest do; the other pq-recovery relations do not); otherwise the labels are 128 dedicated random rows, which cost `128 (tau - 1)` bits of corrections.
+3. **Consistency.** FAEST v3's VOLEHash, a 4 x 128-bit universal hash over GF(2^128) hidden by four masks, shows that all vectors carry the same committed bits, dedicated labels (if any) and masks.
 4. **Witness.** The prover sends `witness XOR u`.
 5. **Constraints.** The SHA-256 constraints have degree at most `dmax`. One random coefficient per constraint, drawn from the transcript, batches them into one polynomial identity in `Delta`, hidden by `dmax - 1` masks.
 6. **Open.** `Delta` comes from the transcript. The parameters, `sk`, `msg` and the minikey length go into the transcript first. The prover grinds: it retries a counter until the top `w_grind` bits of `Delta` are zero and opening every leaf except leaf `Delta_i` of each vector takes at most `t_open` seeds. The proof carries `Delta`; the verifier rebuilds the transcript from the opening and accepts if it leads back to `Delta`.
@@ -104,7 +104,33 @@ Every setting gives a 128-bit `Delta` with FAEST-128-style seeds and commitments
 
 ## Benchmarks
 
-Apple M4 Pro, 30-character minikey, medians of 11 runs, at degree 6 (the default before degree 10):
+Sizes in bytes, then prove / verify. A proof carries as many opening seeds as its `Delta` needs, so the sizes are means: the fixed part of a proof plus 16 bytes times the mean opening over 200 000 simulated challenges that grinding accepts (the largest proof has `t_open` seeds). All columns use the current encoding (fields packed at their bit lengths, openings without padding, free-XOR labels from witness rows), 80 to 320 bytes below the earlier encoding; the times were measured before those format changes, which leave them within noise. Times are medians on a shared 4-core Xeon (AVX-512, VAES; 4 threads): 21 runs, twice, for `tau >= 6` (both medians where they differ), 5 runs at `tau = 5` and 3 at `tau = 4`. Old: the settings before this tuning (degree 6, `t_open` at the median, `w_grind <= 24`), on the same engine. New: `Params::with_tau`.
+
+One SHA-256 compression (`minikey`, 30 characters):
+
+| `tau` | Old, 125.4 bits | New, 124.7 bits |
+|---|---|---|
+| 16 | 17 384 B, 1.5-1.8 ms / 0.85-0.89 ms | 13 873 B, 1.9-2.2 ms / 0.77 ms |
+| 11 | 12 632 B, 2.6 ms / 1.6 ms | 10 358 B, 2.6-3.0 ms / 1.3-1.4 ms |
+| 8 | 9 764 B, 7.3-7.7 ms / 5.4-6.0 ms | 8 191 B, 6.8-7.7 ms / 5.0-5.6 ms |
+| 6 | 7 841 B, 67-78 ms / 61-64 ms | 6 724 B, 76 ms / 58-69 ms |
+| 5 | 6 850 B, 0.40 s / 0.28 s | 5 966 B, 0.36 s / 0.27 s |
+| 4 | 5 908 B, 9.2 s / 8.9 s | 5 191 B, 5.0 s / 3.8 s |
+
+One SHA-512 compression (`master-digest`):
+
+| `tau` | Old, 125.4 bits | New, 124.7 bits |
+|---|---|---|
+| 16 | 41 858 B, 3.3-3.5 ms / 1.7-1.9 ms | 32 305 B, 4.0-4.2 ms / 1.4-1.7 ms |
+| 11 | 29 458 B, 4.6-5.7 ms / 2.6-3.2 ms | 23 030 B, 5.0-5.7 ms / 2.4-2.6 ms |
+| 8 | 22 001 B, 12-14 ms / 9.6-11 ms | 17 407 B, 12-13 ms / 8.7-8.8 ms |
+| 6 | 17 019 B, 110-122 ms / 99-113 ms | 13 636 B, 99-101 ms / 86-91 ms |
+| 5 | 14 499 B, 0.69 s / 0.50 s | 11 726 B, 0.50 s / 0.42 s |
+| 4 | 12 027 B, 15.3 s / 15.4 s | 9 799 B, 9.4 s / 6.5 s |
+
+Degree 10 makes every proof 11 to 22% smaller (the circuits commit 5 561 and 14 777 bits instead of 7 328 and 19 565; degree 8 would save almost nothing, 7 080 and 19 061) at about the same time. The new `t_open` and `w_grind` take another 16 to 240 bytes, at up to 20% more prover time at `tau = 16`, where grinding is a larger share, and less time at `tau = 4`, which grinds 28 bits instead of 24 and expands half the leaves.
+
+Earlier measurement, Apple M4 Pro, 30-character minikey, medians of 11 runs, with an earlier engine and the old settings (degree 6):
 
 | Vectors | Leaves per vector | Degree | Committed bits | Prove | Verify | Proof | Peak RSS |
 |---|---|---|---|---|---|---|---|
@@ -148,11 +174,11 @@ cargo run --release --bin bench -- hash160 11      # a relation of the pq-recove
 
 - **Not audited.** The code has no constant-time care. The tests are not a soundness proof.
 - **No formal security proof for this variant.** The parameters follow FAEST-128 and aim at NIST category 1, and the commitment, masks and VOLE check follow FAEST v3. Four departures have no proof here:
-  - the constraint check goes up to degree 10, or 6 as an option. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
+  - the constraint check goes up to degree 10, or 6 as an option, and up to 24 for the relation on a private key. That costs `log2(dmax)` bits in the Schwartz-Zippel term: 2^-125.4 at degree 6, 2^-124.7 at degree 10, 2^-123.4 at degree 24. The constraints are combined with one independent random coefficient each, so batching adds about 2^-128; powers of one challenge would add `n / 2^128`, about 2^-115;
   - the VOLE check hashes about 7.5 K elements, while FAEST v3 proves its bound up to 2^12. The same argument gives a hash error near 2^-508 instead of 2^-512, and a consistency error near 2^-150 instead of 2^-154;
   - grinding goes up to 28 bits, against 7 to 8 in FAEST-128. A cheating prover still needs about 2^(128 - w_grind) tries at 2^w_grind hashes each, so 2^128 hash calls, but at `tau = 4` only 100 bits of that come from the challenge and the rest is BLAKE3 work;
-  - the free-XOR labels are 128 dedicated random rows rather than witness bits, and H5 is built on BLAKE3. The CRT gate set is FAEST v3's lambda = 128 set, with the recombination solved by linear algebra rather than taken from the spec's tables.
-- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^124.7 at degree 10 (the default) and 2^125.4 at degree 6, for every `tau`. This is a few bits short of 128.
+  - the free-XOR labels are mid-circuit committed bits rather than the key of a block cipher, and H5 is built on BLAKE3. The proof reveals those 128 bits XOR the labels, so a verifier who guesses them learns the masks and with them a hash of the witness. They depend on all of the witness and the public digest does not give them, so guessing them is as hard as guessing the witness (up to 128 bits), and a verifier who can guess the witness can already check the guess against the statement. The CRT gate set is FAEST v3's lambda = 128 set, with the recombination solved by linear algebra rather than taken from the spec's tables.
+- **About 125-bit soundness.** Counting hash calls with grinding included, a forgery costs about 2^124.7 at degree 10 (the default), 2^125.4 at degree 6 and 2^123.4 at degree 24, for every `tau`. This is a few bits short of 128.
 - **Linear in the circuit.** Proof size and verifier time grow with the circuit. That suits one SHA-256 block. A bigger relation, such as the full P2PKH path with secp256k1 and RIPEMD-160, would favour a succinct proof system.
 - **The minikey length is public.** It is 22 or 30 and is part of the statement.
 

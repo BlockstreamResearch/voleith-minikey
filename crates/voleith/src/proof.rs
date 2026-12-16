@@ -136,7 +136,7 @@ impl Proof {
         let nodes = (0..n_open).map(|_| r.array()).collect::<Option<Vec<Seed>>>()?;
         let hidden_coms = (0..p.tau).map(|_| r.array()).collect::<Option<Vec<Com>>>()?;
         // Exactly the bytes needed, and the padding of the last one is zero.
-        if r.pos.div_ceil(8) != bytes.len() || (r.pos % 8 != 0 && bytes[bytes.len() - 1] >> (r.pos % 8) != 0) {
+        if r.pos.div_ceil(8) != bytes.len() || (!r.pos.is_multiple_of(8) && bytes[bytes.len() - 1] >> (r.pos % 8) != 0) {
             return None;
         }
         Some(Proof { iv_pre, corrections, cmult, u_tilde, d, a_tilde, delta, ctr, nodes, hidden_coms, nbits: w })

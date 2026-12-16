@@ -158,13 +158,14 @@ impl Params {
 pub struct Layout {
     /// Committed witness bits; rows `w0..w0 + l`.
     pub l: usize,
-    /// The first witness row: 0 without CRT, 128 with it (after the labels).
+    /// The first witness row: 128 with CRT and dedicated labels (after them), otherwise 0.
     pub w0: usize,
     /// Without CRT: `l` rounded up to a multiple of 128, the first mask row.
     pub m0: usize,
     /// Without CRT: the end of the bit-by-bit masks, where the VOLE check's own mask starts.
     pub l1: usize,
-    /// With CRT: the first of 128 random rows, the free-XOR labels of the mask gates.
+    /// With CRT: the first of the 128 rows whose random bits are the free-XOR labels of the mask gates:
+    /// 128 dedicated rows before the witness, or witness rows (see [`Relation::witness_labels`]).
     pub lab: usize,
     /// Rows that every vector is corrected to agree on; the corrections are this long.
     pub nc: usize,
@@ -189,20 +190,30 @@ pub fn witness<R: Relation>(p: &Params, rel: &R, witness: Option<&R::Witness>) -
 #[doc(hidden)]
 pub fn layout<R: Relation>(p: &Params, rel: &R) -> Layout {
     let c = Circuit::get(rel, p.dmax, false);
-    layout_from(p, c.n_bits, c.n_constraints)
+    layout_from(p, rel, c.n_bits, c.n_constraints)
 }
 
-fn layout_from(p: &Params, l: usize, n_constraints: usize) -> Layout {
+impl Layout {
+    /// The dedicated label rows; empty when the labels are witness rows.
+    fn own_labels(&self) -> std::ops::Range<usize> {
+        if self.w0 == 0 { 0..0 } else { self.lab..self.lab + 128 }
+    }
+}
+
+fn layout_from<R: Relation>(p: &Params, rel: &R, l: usize, n_constraints: usize) -> Layout {
     assert!(p.dmax >= 2 && p.dmax <= DMAX);
     let m0 = l.div_ceil(128) * 128;
     let l1 = m0 + (p.dmax - 1) * 128;
     match p.crt_tables() {
         // Labels, witness, then dmax - 1 + 4 uncorrected mask blocks of d0 rows. Nothing is padded.
+        // The labels are the 128 witness rows from the 128-row chunk in the middle, if the relation allows it.
         Some(c) => {
-            let (w0, d0) = (128, c.d0());
+            let mid = l / 2 / 128 * 128;
+            let (w0, lab) = if rel.witness_labels() && mid + 128 <= l { (0, mid) } else { (128, 0) };
+            let d0 = c.d0();
             let (nc, mb) = (w0 + l, w0 + l);
             let len = mb + (p.dmax + 3) * d0;
-            Layout { l, w0, m0, l1, lab: 0, nc, mb, d0, len, nw: len.div_ceil(64), n_constraints }
+            Layout { l, w0, m0, l1, lab, nc, mb, d0, len, nw: len.div_ceil(64), n_constraints }
         }
         // Witness, dmax - 1 masks of 128 rows, the 144 rows of the VOLE check; all corrected.
         None => {
@@ -380,9 +391,9 @@ fn commit_vole(p: &Params, lay: &Layout, root: &[u8; 16], iv: &Iv, tops: &[u128]
 
     // 2. VOLE consistency check.
     let (u_tilde, h_v) = if p.crt {
-        // Over the field: the committed bits, the labels and the QuickSilver masks, hidden by four more masks.
+        // Over the field: the committed bits, the dedicated labels and the QuickSilver masks, hidden by four more masks.
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
-        let (bits, labs) = (lay.w0..lay.w0 + lay.l, lay.lab..lay.lab + 128);
+        let (bits, labs) = (lay.w0..lay.w0 + lay.l, lay.own_labels());
         let (us, vs): (Vec<u128>, Vec<u128>) = ustar[..nm].iter().zip(&vstar[..nm]).map(|(a, b)| (a.0, b.0)).unzip();
         let ut = kos_hash(&key, &[Part::Bits(&u, bits.clone()), Part::Bits(&u, labs.clone()), Part::Elems(&us)],
             std::array::from_fn(|m| ustar[nm + m]));
@@ -432,7 +443,7 @@ pub fn prove_with_witness<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], w: V
 fn prove_with<R: Relation>(
     p: &Params, rel: &R, circuit: &Circuit, msg: &[u8; 32], restarts: u32, w: impl FnOnce() -> Vec<bool>,
 ) -> Proof {
-    let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
+    let lay = layout_from(p, rel, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
     let mut rng = rand::rng();
     let mut iv_pre = [0u8; 16];
@@ -524,7 +535,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
         return false;
     }
     let circuit = Circuit::get(rel, p.dmax, true);
-    let lay = layout_from(p, circuit.n_bits, circuit.n_constraints);
+    let lay = layout_from(p, rel, circuit.n_bits, circuit.n_constraints);
     let bavc = p.bavc();
     if pf.corrections.len() != p.tau - 1 || pf.a_tilde.len() != p.dmax - 1
         || pf.hidden_coms.len() != p.tau || pf.u_tilde.len() != if p.crt { 4 } else { 2 }
@@ -604,7 +615,7 @@ pub fn verify<R: Relation>(p: &Params, rel: &R, msg: &[u8; 32], pf: &Proof) -> b
     let h_v = if p.crt {
         let key = KosKey::new(&tr.challenge(b"vole-hash", 9));
         let qs: Vec<u128> = qstar[..nm].iter().map(|q| q.0).collect();
-        let x0 = [Part::Elems(&rows[lay.w0..lay.w0 + lay.l]), Part::Elems(&rows[lay.lab..lay.lab + 128]), Part::Elems(&qs)];
+        let x0 = [Part::Elems(&rows[lay.w0..lay.w0 + lay.l]), Part::Elems(&rows[lay.own_labels()]), Part::Elems(&qs)];
         let qt = kos_hash(&key, &x0, std::array::from_fn(|m| qstar[nm + m]));
         hash_vtilde(&std::array::from_fn::<u128, 4, _>(|j| (qt[j] + F(pf.u_tilde[j]) * dl).0))
     } else {
