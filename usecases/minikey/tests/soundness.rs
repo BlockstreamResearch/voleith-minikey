@@ -190,6 +190,7 @@ fn tampered_proofs_are_rejected() {
         ("Delta", Box::new(|q| q.delta ^= 1 << 40)),
         ("Delta, grinding bits", Box::new(|q| q.delta ^= 1 << 127)),
         ("grinding counter", Box::new(|q| q.ctr ^= 1)),
+        ("grinding counter beyond its bits", Box::new(move |q| q.ctr += 1 << p.ctr_bits())),
         ("opening seed", Box::new(|q| q.nodes[4][2] ^= 1)),
         ("last opening seed", Box::new(|q| q.nodes.last_mut().unwrap()[0] ^= 1)),
         ("hidden leaf commitment", Box::new(|q| q.hidden_coms[8][0] ^= 1)),
@@ -223,6 +224,66 @@ fn serialisation_round_trip() {
         longer.push(0);
         assert!(Proof::from_bytes(&p, &st, &longer).is_none());
     }
+}
+
+/// Flipping any sampled bit of the encoding, padding bits included, gives a proof that fails to decode or to verify.
+#[test]
+fn tampered_encodings_are_rejected() {
+    for p in [Params::FAST, Params::with_tau(6).unwrap(), Params { crt: false, ..Params::FAST }] {
+        let (st, pf) = prove(&p, WIKI, &[8; 32]).unwrap();
+        let bytes = pf.to_bytes();
+        let n = 8 * bytes.len();
+        let mut picks: Vec<usize> = (0..n).step_by(997).collect();
+        picks.extend(n - 8..n);
+        for j in picks {
+            let mut b = bytes.clone();
+            b[j / 8] ^= 1 << (j % 8);
+            assert!(!Proof::from_bytes(&p, &st, &b).is_some_and(|q| verify(&p, &st, &q)), "bit {j} of {n} ({p:?})");
+        }
+    }
+}
+
+/// Delta travels as its covered bits alone: the grinding bits are left out of the encoding, and a proof that
+/// sets any of them is rejected, so a proof has one encoding.
+#[test]
+fn packed_delta_is_canonical() {
+    for p in [Params::FAST, Params::with_tau(6).unwrap(), Params { crt: false, ..Params::FAST }] {
+        let (st, pf) = prove(&p, WIKI, &[5; 32]).unwrap();
+        let covered = 128 - p.w_grind;
+        assert_eq!(pf.delta >> covered, 0);
+        let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
+        assert_eq!((back.delta, back.ctr), (pf.delta, pf.ctr));
+        for b in [covered, 127 - p.w_grind / 2, 127] {
+            let mut q = pf.clone();
+            q.delta |= 1 << b;
+            assert!(!verify(&p, &st, &q), "Delta bit {b} accepted ({p:?})");
+        }
+    }
+}
+
+/// The counter takes `w_grind + 16` bits up to the 32 that the transcript hashes, and a proof at the largest
+/// `w_grind` keeps all of them.
+#[test]
+fn grinding_counter_width() {
+    let widths: Vec<usize> = Params::TAUS.iter().map(|&t| Params::with_tau(t).unwrap().ctr_bits()).collect();
+    assert_eq!(widths, [24, 24, 28, 29, 32, 32, 32, 32, 32]);
+    // 2^28 hashes, but short vectors and every opening allowed.
+    let p = Params { tau: 16, w_grind: Params::MAX_W_GRIND, t_open: 100, crt: false, ..Params::FAST };
+    let (st, pf) = prove(&p, WIKI, &[6; 32]).unwrap();
+    assert!(verify(&p, &st, &pf));
+    let back = Proof::from_bytes(&p, &st, &pf.to_bytes()).unwrap();
+    assert_eq!(back.ctr, pf.ctr);
+    assert!(verify(&p, &st, &back));
+    let mut q = pf.clone();
+    q.ctr ^= 1 << 31;
+    assert!(!verify(&p, &st, &q));
+}
+
+/// A `t_open` out of reach exhausts the counter, and the prover gives up after a few fresh starts.
+#[test]
+#[should_panic(expected = "grinding keeps exhausting the counter")]
+fn unreachable_opening_gives_up() {
+    let _ = prove(&Params { w_grind: 0, t_open: 20, crt: false, ..Params::FAST }, WIKI, &[1; 32]);
 }
 
 #[test]
