@@ -148,7 +148,9 @@ impl Clmul for Pmull {
         let [hi, lo] = Self::clmul(a, b);
         use std::arch::aarch64::uint8x16_t;
         // SAFETY: uint8x16_t and u128 have the same size.
-        unsafe { Wide { hi: std::mem::transmute::<uint8x16_t, u128>(hi), lo: std::mem::transmute::<uint8x16_t, u128>(lo) } }
+        unsafe {
+            Wide { hi: std::mem::transmute::<uint8x16_t, u128>(hi), lo: std::mem::transmute::<uint8x16_t, u128>(lo) }
+        }
     }
     #[inline(always)]
     fn mul(a: F, b: F) -> F {

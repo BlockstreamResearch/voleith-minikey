@@ -9,19 +9,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
-#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-use crate::gf::Pmull;
+use crate::Relation;
 #[cfg(target_arch = "x86_64")]
 use crate::gf::Pclmul;
+#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+use crate::gf::Pmull;
 #[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
 use crate::gf::Soft;
-use crate::gf::{wide_each, Clmul, Wide, F};
-use crate::Relation;
+use crate::gf::{Clmul, F, Wide, wide_each};
 use voleith_gadgets::{Core, Ctx};
 
-/// Largest supported degree budget. The settings use 10, which commits the fewest bits for the hashes; circuits
-/// with long products (such as a scalar multiplication on secp256k1) gain from budgets up to 24.
-pub const DMAX: usize = 24;
+/// Largest supported degree budget. The settings use 10, which commits the fewest bits for the hashes; above it
+/// the hashes save almost nothing, and every doubling costs one bit of soundness.
+pub const DMAX: usize = 16;
 
 /// One random coefficient per constraint, from the transcript's output.
 pub fn coeffs(mut xof: blake3::OutputReader, n: usize) -> Vec<F> {
@@ -142,11 +142,15 @@ impl Builder {
 
 impl Core for Builder {
     type P = Wire;
-    fn deg(&self, p: &Wire) -> usize { p.d() as usize }
+    fn deg(&self, p: &Wire) -> usize {
+        p.d() as usize
+    }
     fn xor(&mut self, &a: &Wire, &b: &Wire) -> Wire {
         self.push(Kind::Xor, [a.id(), b.id(), ZERO, ZERO], a.d().max(b.d()), a.v() ^ b.v())
     }
-    fn not(&mut self, &a: &Wire) -> Wire { self.push(Kind::Xor, [a.id(), ONE, ZERO, ZERO], a.d(), !a.v()) }
+    fn not(&mut self, &a: &Wire) -> Wire {
+        self.push(Kind::Xor, [a.id(), ONE, ZERO, ZERO], a.d(), !a.v())
+    }
     fn mul(&mut self, &a: &Wire, &b: &Wire) -> Wire {
         self.push(Kind::Mul, [a.id(), ZERO, b.id(), ZERO], a.d() + b.d(), a.v() & b.v())
     }
@@ -164,9 +168,13 @@ impl Core for Builder {
         self.ok &= !a.v();
         self.push(Kind::Assert, [a.id(), ZERO, ZERO, ZERO], 0, false);
     }
-    fn fail(&mut self) { self.ok = false; }
+    fn fail(&mut self) {
+        self.ok = false;
+    }
     // The values only choose committed bits: the gates recorded do not depend on them.
-    fn val(&self, a: &Wire) -> bool { a.v() }
+    fn val(&self, a: &Wire) -> bool {
+        a.v()
+    }
 }
 
 /// The pass that only evaluates: degrees and plain values.
@@ -182,7 +190,9 @@ pub(crate) struct Values {
 
 impl Core for Values {
     type P = (u8, bool);
-    fn deg(&self, p: &Self::P) -> usize { p.0 as usize }
+    fn deg(&self, p: &Self::P) -> usize {
+        p.0 as usize
+    }
     fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
         self.gates += 1;
         (a.0.max(b.0), a.1 ^ b.1)
@@ -215,7 +225,9 @@ impl Core for Values {
         self.ok = false;
         self.failed = true;
     }
-    fn val(&self, a: &Self::P) -> bool { a.1 }
+    fn val(&self, a: &Self::P) -> bool {
+        a.1
+    }
 }
 
 /// The committed bits of `witness`, the number of constraints and whether every constraint holds.
@@ -265,15 +277,21 @@ impl<'a, B: Fn(usize) -> bool, const L: usize> Direct<'a, B, L> {
 
 impl<B: Fn(usize) -> bool, const L: usize> Core for Direct<'_, B, L> {
     type P = Evals<L>;
-    fn deg(&self, p: &Evals<L>) -> usize { p.d as usize }
+    fn deg(&self, p: &Evals<L>) -> usize {
+        p.d as usize
+    }
     fn xor(&mut self, a: &Evals<L>, b: &Evals<L>) -> Evals<L> {
         Evals { d: a.d.max(b.d), e: std::array::from_fn(|i| a.e[i] + b.e[i]) }
     }
-    fn not(&mut self, a: &Evals<L>) -> Evals<L> { Evals { d: a.d, e: a.e.map(|e| e + F::ONE) } }
+    fn not(&mut self, a: &Evals<L>) -> Evals<L> {
+        Evals { d: a.d, e: a.e.map(|e| e + F::ONE) }
+    }
     fn mul(&mut self, a: &Evals<L>, b: &Evals<L>) -> Evals<L> {
         Evals { d: a.d + b.d, e: wide_each(a.e, b.e).map(Wide::reduce) }
     }
-    fn input(&mut self, _: bool) -> Evals<L> { self.fresh() }
+    fn input(&mut self, _: bool) -> Evals<L> {
+        self.fresh()
+    }
     fn commit(&mut self, a: &Evals<L>) -> Evals<L> {
         let y = self.fresh();
         let z = self.xor(&y, a);
@@ -290,7 +308,9 @@ impl<B: Fn(usize) -> bool, const L: usize> Core for Direct<'_, B, L> {
     // The counting pass has seen it: a failed circuit does not run.
     fn fail(&mut self) {}
     // Only the witness pass chooses committed bits.
-    fn val(&self, _: &Evals<L>) -> bool { false }
+    fn val(&self, _: &Evals<L>) -> bool {
+        false
+    }
 }
 
 /// `$body` with `$x` bound to the points of the slice `$inv` as an array, for the lengths `$n`, as a vector.
@@ -306,7 +326,7 @@ macro_rules! at_points {
     };
 }
 
-/// A circuit: its counts and, once it has run [`DIRECT_RUNS`] times, its tape if it is small.
+/// A circuit: its counts and, once it has run `DIRECT_RUNS` times, its tape if it is small.
 pub struct Circuit {
     /// The number of committed bits.
     pub n_bits: usize,
@@ -347,7 +367,10 @@ impl Circuit {
     /// The circuit of `rel`. When it is counted or recorded here, that pass also gives, for a witness, the
     /// committed bits and whether they satisfy every constraint; otherwise that is left to [`values`].
     pub(crate) fn get_with<R: Relation>(
-        rel: &R, dmax: usize, witness: Option<&R::Witness>, run: bool,
+        rel: &R,
+        dmax: usize,
+        witness: Option<&R::Witness>,
+        run: bool,
     ) -> (Arc<Circuit>, Option<(Vec<bool>, bool)>) {
         let key = (std::any::type_name::<R>(), rel.public_inputs(), dmax);
         let hit = {
@@ -383,8 +406,13 @@ impl Circuit {
     fn count<R: Relation>(rel: &R, dmax: usize, witness: Option<&R::Witness>) -> (Circuit, Vec<bool>, bool) {
         let v = values(rel, dmax, witness);
         let c = Circuit {
-            n_bits: v.w.len(), n_constraints: v.n_constraints, failed: v.failed, gates: v.gates, dmax,
-            runs: AtomicU32::new(0), tape: OnceLock::new(),
+            n_bits: v.w.len(),
+            n_constraints: v.n_constraints,
+            failed: v.failed,
+            gates: v.gates,
+            dmax,
+            runs: AtomicU32::new(0),
+            tape: OnceLock::new(),
         };
         (c, v.w, v.ok)
     }
@@ -402,9 +430,11 @@ impl Circuit {
         let bit = |j: usize| w[j];
         match self.tape.get() {
             Some(t) => coefficients(self.dmax, 4, |inv| at_points!(inv, x => t.sums(bit, v, x, r), 1 2 3 4)),
-            None => coefficients(self.dmax, 8, |inv| {
-                at_points!(inv, x => Direct::sums(rel, self.dmax, bit, v, x, r), 1 2 3 4 5 6 7 8)
-            }),
+            None => coefficients(
+                self.dmax,
+                8,
+                |inv| at_points!(inv, x => Direct::sums(rel, self.dmax, bit, v, x, r), 1 2 3 4 5 6 7 8),
+            ),
         }
     }
 
@@ -513,7 +543,13 @@ impl Tape {
         #[cfg(target_arch = "x86_64")]
         {
             #[target_feature(enable = "pclmulqdq,sse2")]
-            unsafe fn fast<const L: usize>(t: &Tape, bit: impl Fn(usize) -> bool, tags: &[u128], inv: [F; L], r: &[F]) -> [F; L] {
+            unsafe fn fast<const L: usize>(
+                t: &Tape,
+                bit: impl Fn(usize) -> bool,
+                tags: &[u128],
+                inv: [F; L],
+                r: &[F],
+            ) -> [F; L] {
                 t.eval::<Pclmul, L>(bit, tags, inv, r)
             }
             if crate::gf::has_clmul() {
@@ -529,7 +565,13 @@ impl Tape {
     }
 
     #[inline(always)]
-    fn eval<M: Clmul, const L: usize>(&self, bit: impl Fn(usize) -> bool, tags: &[u128], inv: [F; L], r: &[F]) -> [F; L] {
+    fn eval<M: Clmul, const L: usize>(
+        &self,
+        bit: impl Fn(usize) -> bool,
+        tags: &[u128],
+        inv: [F; L],
+        r: &[F],
+    ) -> [F; L] {
         // A power of two of slots, indexed through a mask, so that the indexing needs no bound checks.
         let mask = self.slots.next_power_of_two() - 1;
         let mut x = vec![[F::ZERO; L]; mask + 1];
@@ -625,7 +667,8 @@ fn fuse(mut gates: Vec<Gate>, wires: usize) -> Vec<Gate> {
     for i in 0..gates.len() {
         let g = gates[i];
         // The XOR that makes `x` if `x` can be merged.
-        let mergeable = |x: u32| Some(maker[x as usize]).filter(|&h| h != u32::MAX && reads[x as usize] == 1).map(|h| h as usize);
+        let mergeable =
+            |x: u32| Some(maker[x as usize]).filter(|&h| h != u32::MAX && reads[x as usize] == 1).map(|h| h as usize);
         match g.kind {
             Kind::Xor => match (0..2).find_map(|k| mergeable(g.ins[k]).map(|h| (k, h))) {
                 Some((k, h)) => {
@@ -662,7 +705,7 @@ const WINDOW: usize = 1 << 14;
 ///
 /// Gates move only within windows of [`WINDOW`] recorded gates, so that wires live about as long as in the
 /// recorded order: on the whole circuit at once, a run of one kind takes ready gates from anywhere in a large
-/// circuit and keeps millions of wires live (16.6M slots on a 300K-bit circuit at degree 24, against 31K).
+/// circuit and keeps millions of wires live (16.6M slots on a 300K-bit circuit, against 31K).
 fn schedule(gates: &[Gate], wires: usize) -> Vec<u32> {
     // The gate that makes each wire, and the gates that read it.
     let mut maker = vec![u32::MAX; wires];
@@ -757,18 +800,21 @@ fn interpolation(dmax: usize) -> &'static Interpolation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voleith_gadgets::sha256::{assert_compress, block_words, IV};
     use voleith_gadgets::Bit;
+    use voleith_gadgets::sha256::{IV, assert_compress, block_words};
 
     /// One SHA-256 compression on 240 committed bits, the rest constant.
     struct Compress;
     impl Relation for Compress {
         type Witness = ();
         const DOMAIN: &'static [u8] = b"test";
-        fn public_inputs(&self) -> Vec<u8> { vec![] }
+        fn public_inputs(&self) -> Vec<u8> {
+            vec![]
+        }
         fn synthesize<C: Core>(&self, ctx: &mut Ctx<C>, _: Option<&()>) {
-            let block: Vec<Bit<C::P>> =
-                (0..512).map(|j| if j < 240 { Bit::V(ctx.core.input(j % 5 == 1)) } else { Bit::C(j % 3 == 0) }).collect();
+            let block: Vec<Bit<C::P>> = (0..512)
+                .map(|j| if j < 240 { Bit::V(ctx.core.input(j % 5 == 1)) } else { Bit::C(j % 3 == 0) })
+                .collect();
             assert_compress(ctx, &IV, block_words(&block), &[7; 8]);
         }
     }
@@ -787,7 +833,8 @@ mod tests {
     fn passes(c: &Circuit) -> (Vec<F>, [(F, [F; DMAX + 1]); 3]) {
         let e = |i: usize| (i as u128 + 1).wrapping_mul(0x9e3779b97f4a7c15f39cc0605cedc835);
         let n = c.n_bits;
-        let (w, v, u): (Vec<bool>, Vec<u128>, Vec<bool>) = (0..n).map(|j| (j % 3 == 1, e(j), e(j + n) >> 127 == 1)).collect();
+        let (w, v, u): (Vec<bool>, Vec<u128>, Vec<bool>) =
+            (0..n).map(|j| (j % 3 == 1, e(j), e(j + n) >> 127 == 1)).collect();
         let r: Vec<F> = (0..c.n_constraints).map(|k| F(e(k + 2 * n))).collect();
         let mut d = vec![0u64; n.div_ceil(64)];
         for j in 0..n {
@@ -816,7 +863,8 @@ mod tests {
                 let (c, sums) = passes(&circuit(dmax, tape));
                 assert_eq!(c.len(), dmax);
                 // P(Delta) minus the coefficients below the top.
-                let [t0, t1, t2] = sums.map(|(s, dp)| (s + c.iter().zip(dp).fold(F::ZERO, |s, (&c, p)| s + c * p), dp[dmax]));
+                let [t0, t1, t2] =
+                    sums.map(|(s, dp)| (s + c.iter().zip(dp).fold(F::ZERO, |s, (&c, p)| s + c * p), dp[dmax]));
                 assert_eq!(t0.0, F::ZERO, "budget {dmax}");
                 assert_ne!(t1.0, F::ZERO);
                 assert_eq!(t1.0 * t2.1, t2.0 * t1.1, "budget {dmax}");
@@ -827,7 +875,7 @@ mod tests {
     /// The direct passes give the same field elements as those of the tape.
     #[test]
     fn direct_matches_tape() {
-        for dmax in [6, 10, 24] {
+        for dmax in [6, 10, 16] {
             let (direct, taped) = (passes(&circuit(dmax, false)), passes(&circuit(dmax, true)));
             assert_eq!(direct.0, taped.0, "budget {dmax}");
             assert_eq!(direct.1.map(|s| s.0), taped.1.map(|s| s.0), "budget {dmax}");

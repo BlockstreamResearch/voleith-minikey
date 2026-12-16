@@ -266,11 +266,7 @@ impl Bavc {
     /// Heap index of leaf `j` of vector `i` (BAVC.PosInTree).
     pub fn pos(&self, i: usize, j: usize) -> usize {
         let h = 1 << (self.k - 1);
-        if j < h {
-            self.l - 1 + self.tau * j + i
-        } else {
-            self.l - 1 + self.tau * h + self.tau1 * (j % h) + i
-        }
+        if j < h { self.l - 1 + self.tau * j + i } else { self.l - 1 + self.tau * h + self.tau1 * (j % h) + i }
     }
 
     /// Vector and leaf index of the leaf at heap index `a`: the inverse of [`Bavc::pos`].
@@ -347,9 +343,17 @@ impl Bavc {
     /// by the bits of the leaf index. A leaf without a seed is hidden: its commitment is `hidden_coms[vector]` and it is left out of the sums.
     ///
     /// The hash is the hash of one hash per subtree of `top`, each over its leaf commitments from left to right.
-    pub fn sums(&self, top: &[Node], iv: &Iv, nw: usize, open: Option<&Opening>, hidden_coms: &[Com]) -> (Com, Vec<Sums>) {
-        let out: Vec<Mutex<Sums>> =
-            (0..self.tau).map(|i| Mutex::new(Sums { u: vec![0; nw], cols: vec![vec![0; nw]; self.depth(i)] })).collect();
+    pub fn sums(
+        &self,
+        top: &[Node],
+        iv: &Iv,
+        nw: usize,
+        open: Option<&Opening>,
+        hidden_coms: &[Com],
+    ) -> (Com, Vec<Sums>) {
+        let out: Vec<Mutex<Sums>> = (0..self.tau)
+            .map(|i| Mutex::new(Sums { u: vec![0; nw], cols: vec![vec![0; nw]; self.depth(i)] }))
+            .collect();
         // The leaves of vector `i` in a subtree, by consecutive index `js`: one set of partial sums serves them all.
         let sum = |(stream, cur): &mut (Stream, Vec<u64>), (i, (js, seeds)): (usize, &(Vec<u32>, Vec<Seed>))| {
             stream.start(self.depth(i), if nw > LONG_ROW { LOCAL_LONG } else { LOCAL });
@@ -357,8 +361,10 @@ impl Bavc {
             let mut at = 0;
             while at < js.len() {
                 let (j, rest) = (js[at] as usize, &js[at..]);
-                let group =
-                    stream.c >= GROUP_BITS && j.is_multiple_of(GROUP) && rest.len() >= GROUP && rest[GROUP - 1] as usize == j + GROUP - 1;
+                let group = stream.c >= GROUP_BITS
+                    && j.is_multiple_of(GROUP)
+                    && rest.len() >= GROUP
+                    && rest[GROUP - 1] as usize == j + GROUP - 1;
                 let n = if group {
                     GROUP
                 } else {
@@ -441,7 +447,10 @@ impl Bavc {
     /// Nodes to reveal, bottom-up: the unmarked child of every node with exactly one marked child.
     fn revealed<'a>(&'a self, m: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
         let has = move |a: usize| m.binary_search(&a).is_ok();
-        m.iter().rev().filter(move |&&a| a < self.l - 1 && has(2 * a + 1) != has(2 * a + 2)).map(move |&a| 2 * a + 1 + has(2 * a + 1) as usize)
+        m.iter()
+            .rev()
+            .filter(move |&&a| a < self.l - 1 && has(2 * a + 1) != has(2 * a + 2))
+            .map(move |&a| 2 * a + 1 + has(2 * a + 1) as usize)
     }
 
     /// Number of seeds that opening all but `hidden` reveals: each marked inner node reveals those of its two
@@ -534,8 +543,8 @@ pub fn chunks(words: &[u64], from: usize, to: usize) -> Vec<u128> {
 mod tests {
     use super::*;
     use crate::prg::ctr_block;
-    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
     use aes::Aes128;
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 
     /// FIPS-197 C.1, whichever AES backend the CPU gets.
     #[test]
@@ -543,7 +552,10 @@ mod tests {
         let c = Aes128::new(&Array(core::array::from_fn(|i| i as u8)));
         let mut b = Array(core::array::from_fn(|i| (i as u8) * 0x11));
         c.encrypt_block(&mut b);
-        assert_eq!(b.0, [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]);
+        assert_eq!(
+            b.0,
+            [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a]
+        );
     }
     #[test]
     fn ctr_block_adds_tweak_and_counter() {
@@ -599,7 +611,17 @@ mod tests {
     #[test]
     fn bavc_roundtrip() {
         // Also with subtrees expanded in pieces of a few leaves.
-        for (tau, bits, piece) in [(16, 120, 13), (22, 120, 2), (11, 116, 13), (6, 20, 13), (5, 17, 2), (4, 44, 13), (4, 44, 3), (7, 7, 1), (3, 37, 2)] {
+        for (tau, bits, piece) in [
+            (16, 120, 13),
+            (22, 120, 2),
+            (11, 116, 13),
+            (6, 20, 13),
+            (5, 17, 2),
+            (4, 44, 13),
+            (4, 44, 3),
+            (7, 7, 1),
+            (3, 37, 2),
+        ] {
             let b = Bavc { piece, ..Bavc::new(tau, bits) };
             assert_eq!(b.piece_level() > b.split_level(), piece < 10);
             assert_eq!((0..tau).map(|i| b.depth(i)).sum::<usize>(), bits);
@@ -636,7 +658,8 @@ mod tests {
                 assert_eq!(open.len(), b.open_size(&hidden));
                 assert!(hidden.iter().enumerate().all(|(i, &j)| hidden_seeds[i] == all[i][j].0));
                 assert!(open.len() <= bits);
-                let coms: Vec<Com> = hidden.iter().enumerate().map(|(i, &j)| leaf_com(&iv, i, j, &all[i][j].0)).collect();
+                let coms: Vec<Com> =
+                    hidden.iter().enumerate().map(|(i, &j)| leaf_com(&iv, i, j, &all[i][j].0)).collect();
                 let op = b.opening(&open, &hidden).unwrap();
                 let (h2, vs) = b.sums(&b.top(None, &iv, Some(&op)), &iv, nw, Some(&op), &coms);
                 assert_eq!(h2, h_com);

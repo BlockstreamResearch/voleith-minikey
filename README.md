@@ -60,6 +60,9 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 | `crates/voleith/src/relation.rs` | The `Relation` trait: public inputs, witness and circuit |
 | `crates/voleith/src/backends.rs` | The circuit run by the prover (at `dmax + 1` points, interpolated) and the verifier (at `Delta`): directly through the gadgets, or for a small circuit that runs again and again from a tape of gates in runs of one kind |
 | `crates/voleith/src/vole.rs` | The GGM tree and vector commitment, leaf expansion with AES, the streamed VOLE conversion |
+| `crates/voleith/src/prg.rs` | AES-128 for the tree and the leaves, many keys at a time (VAES, AES-NI, ARMv8 AES) |
+| `crates/voleith/src/hash.rs` | Many short BLAKE3 hashes at once, one per SIMD lane (AVX-512, AVX2, NEON): leaf commitments, grinding |
+| `crates/voleith/src/rows.rs` | The VOLE rows from the columns: a bit-matrix transposition fused with the CRT lift (GFNI on x86) |
 | `crates/voleith/src/crt.rs` | FAEST v3's CRT tables: the moduli, the lift of `Delta` and the 312 gates of the masks |
 | `crates/voleith/src/vole_check.rs` | The VOLE consistency hashes of FAEST v2 and v3 |
 | `crates/voleith/src/transcript.rs` | The Fiat-Shamir transcript |
@@ -71,12 +74,13 @@ One SHA-256 block commits 7.3 K bits at `dmax = 6` and 5.6 K at `dmax = 10`, whi
 | `crates/gadgets/src/sha512.rs` | SHA-512: the compression function in the circuit and in the clear |
 | `crates/gadgets/src/secp256k1.rs` | Sums modulo the secp256k1 group order, for the hardened BIP32 hop |
 | `crates/relations/src/sha256_preimage.rs` | `SHA256(m) = digest` for a secret one-block message |
-| `crates/relations/src/pubkey.rs` | Hashes of a secret public key, and of the public key of a secret private key |
+| `crates/relations/src/pubkey.rs` | Hashes of a secret public key: HASH160, SHA-256, and RIPEMD-160 of its SHA-256 digest |
 | `crates/relations/src/bip32.rs` | One step of a BIP32 derivation: HMAC-SHA512 under a secret chain code |
 | `usecases/minikey/src/lib.rs` | The minikey statement, `prove` and `verify` |
 | `usecases/minikey/src/minikey.rs` | The minikey format and `sk = SHA256(minikey)` outside the circuit |
 | `usecases/pq-recovery/` | The statements for hash-protected and BIP32-derived outputs; see its [README](usecases/pq-recovery/README.md) |
-| `bench/src/main.rs` | The benchmark |
+| `bench/src/main.rs` | The benchmark: one relation and setting at a time, or `bench all` for every one |
+| `usecases/*/tests/` | Completeness, binding and soundness tests: every committed bit flipped, tampered proofs and encodings |
 
 ## Parameters
 

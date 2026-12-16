@@ -53,7 +53,9 @@ pub enum Out<'a, P, const N: usize = 32> {
     Word(&'a [Bit<P>; N]),
 }
 impl<P, const N: usize> Clone for Out<'_, P, N> {
-    fn clone(&self) -> Self { *self }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 impl<P, const N: usize> Copy for Out<'_, P, N> {}
 
@@ -133,7 +135,11 @@ impl<C: Core> Ctx<C> {
                 }
                 let (mut p, mut q) = (p.clone(), q.clone());
                 while self.core.deg(&p) + self.core.deg(&q) > self.dmax {
-                    if self.core.deg(&p) >= self.core.deg(&q) { p = self.core.commit(&p) } else { q = self.core.commit(&q) }
+                    if self.core.deg(&p) >= self.core.deg(&q) {
+                        p = self.core.commit(&p)
+                    } else {
+                        q = self.core.commit(&q)
+                    }
                 }
                 Bit::V(self.core.mul(&p, &q))
             }
@@ -246,7 +252,8 @@ impl<C: Core> Ctx<C> {
             if next.iter().any(|&x| x as usize > self.dmax) {
                 break;
             }
-            let mut p = Plan { fas: [[0; 3]; MAX_WORDS - 2], nfa: fas.len() as u8, fin: [avail[0], avail[1], avail[2]] };
+            let mut p =
+                Plan { fas: [[0; 3]; MAX_WORDS - 2], nfa: fas.len() as u8, fin: [avail[0], avail[1], avail[2]] };
             p.fas[..fas.len()].copy_from_slice(&fas);
             if next == carries && prev.as_ref() == Some(&p) {
                 found = Some(p);
@@ -263,7 +270,13 @@ impl<C: Core> Ctx<C> {
     /// Output bit `z` is the XOR of its column: a bit of `out`, or else a committed bit. As `z = x ^ y ^ w`
     /// is then a constraint, the last carry of a column is taken as `(x ^ y)(z ^ x) ^ y`, which leaves out
     /// the bit `w` of highest degree.
-    fn sum_direct<const N: usize>(&mut self, ops: &[&[Bit<C::P>; N]], cin: bool, out_word: Out<C::P, N>, plan: &Plan) -> [Bit<C::P>; N] {
+    fn sum_direct<const N: usize>(
+        &mut self,
+        ops: &[&[Bit<C::P>; N]],
+        cin: bool,
+        out_word: Out<C::P, N>,
+        plan: &Plan,
+    ) -> [Bit<C::P>; N] {
         let n = ops.len();
         // Bits of the column beyond the operands: the carries from below, then the sum bits.
         let mut own: Vec<Bit<C::P>> = Vec::with_capacity(2 * n);
@@ -343,7 +356,9 @@ impl<C: Core> Ctx<C> {
         for (j, op) in ops.iter().enumerate() {
             let d = wdeg(self, op);
             if d == 0 {
-                k = k.wrapping_add(op.iter().enumerate().fold(0, |a, (i, b)| a | (matches!(b, Bit::C(true)) as u64) << i)) & mask;
+                k = k.wrapping_add(
+                    op.iter().enumerate().fold(0, |a, (i, b)| a | (matches!(b, Bit::C(true)) as u64) << i),
+                ) & mask;
             } else {
                 vars.push((d, j));
             }
@@ -413,9 +428,15 @@ pub(crate) mod tests {
     }
     impl Core for Plain {
         type P = (usize, bool);
-        fn deg(&self, p: &Self::P) -> usize { p.0 }
-        fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
-        fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
+        fn deg(&self, p: &Self::P) -> usize {
+            p.0
+        }
+        fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+            (a.0.max(b.0), a.1 ^ b.1)
+        }
+        fn not(&mut self, a: &Self::P) -> Self::P {
+            (a.0, !a.1)
+        }
         fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
             assert!(a.0 + b.0 <= self.dmax, "product of degree {} at budget {}", a.0 + b.0, self.dmax);
             (a.0 + b.0, a.1 & b.1)
@@ -433,8 +454,12 @@ pub(crate) mod tests {
             assert!(a.0 <= self.dmax);
             self.ok &= !a.1;
         }
-        fn fail(&mut self) { self.ok = false; }
-        fn val(&self, a: &Self::P) -> bool { a.1 }
+        fn fail(&mut self) {
+            self.ok = false;
+        }
+        fn val(&self, a: &Self::P) -> bool {
+            a.1
+        }
     }
 
     fn value(w: &Word<(usize, bool)>) -> u32 {
@@ -494,7 +519,15 @@ pub(crate) mod tests {
     #[test]
     fn plans_are_tight() {
         // Operand degrees, and the least budget at which they fit in one tree with a committed output.
-        for (degs, need) in [(&[1u8, 1][..], 2), (&[1, 1, 1], 3), (&[1, 1, 1, 1], 5), (&[1, 1, 1, 2], 6), (&[0, 1, 1, 1, 1], 6), (&[1, 1, 1, 1, 2], 8), (&[0, 1, 1, 1, 1, 2], 10)] {
+        for (degs, need) in [
+            (&[1u8, 1][..], 2),
+            (&[1, 1, 1], 3),
+            (&[1, 1, 1, 1], 5),
+            (&[1, 1, 1, 2], 6),
+            (&[0, 1, 1, 1, 1], 6),
+            (&[1, 1, 1, 1, 2], 8),
+            (&[0, 1, 1, 1, 1, 2], 10),
+        ] {
             for dmax in 2..=10 {
                 let mut ctx = Plain::new(dmax);
                 assert_eq!(ctx.plan(degs, 1).is_some(), dmax >= need, "{degs:?} at budget {dmax}");

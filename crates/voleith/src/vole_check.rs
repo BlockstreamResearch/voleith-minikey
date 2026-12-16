@@ -1,7 +1,7 @@
 //! The VOLE consistency checks: FAEST v2's VOLEHash on each bit column without CRT, FAEST v3's on field elements with it.
-use crate::gf::{mul64, Wide, F};
-use crate::vole::chunks;
 use crate::Layout;
+use crate::gf::{F, Wide, mul64};
+use crate::vole::chunks;
 
 /// Output length of the VOLE check: 128 + B bits with B = 16.
 pub(crate) const VOLE_CHECK_BITS: usize = 128 + 16;
@@ -72,7 +72,10 @@ pub(crate) struct KosKey {
 
 impl KosKey {
     pub(crate) fn new(c: &[u128]) -> Self {
-        KosKey { r: [F(c[0]), F(c[1]), F(c[2]), F(c[3])], s: [F(c[4]), F(c[5]), F(c[6]), F(c[7]), F(c[8] as u64 as u128)] }
+        KosKey {
+            r: [F(c[0]), F(c[1]), F(c[2]), F(c[3])],
+            s: [F(c[4]), F(c[5]), F(c[6]), F(c[7]), F(c[8] as u64 as u128)],
+        }
     }
 }
 
@@ -218,7 +221,9 @@ mod x86 {
     pub(super) fn has_vpclmul() -> bool {
         use std::sync::LazyLock;
         static HAS: LazyLock<bool> = LazyLock::new(|| {
-            is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("vpclmulqdq")
+            is_x86_feature_detected!("avx512f")
+                && is_x86_feature_detected!("avx512bw")
+                && is_x86_feature_detected!("vpclmulqdq")
         });
         *HAS
     }
@@ -245,8 +250,10 @@ mod x86 {
                 // SAFETY: `p` points to 8 elements.
                 let (xa, xb) = unsafe { (_mm512_loadu_si512(p.cast()), _mm512_loadu_si512(p.add(4).cast())) };
                 let (a, b, s) = (y[j], s8[j], s4[j]);
-                let lo = _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x00>(a, b), _mm512_clmulepi64_epi128::<0x00>(xa, s));
-                let hi = _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x11>(a, b), _mm512_clmulepi64_epi128::<0x11>(xa, s));
+                let lo =
+                    _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x00>(a, b), _mm512_clmulepi64_epi128::<0x00>(xa, s));
+                let hi =
+                    _mm512_xor_si512(_mm512_clmulepi64_epi128::<0x11>(a, b), _mm512_clmulepi64_epi128::<0x11>(xa, s));
                 let mid = _mm512_ternarylogic_epi64::<0x96>(
                     _mm512_clmulepi64_epi128::<0x01>(a, b),
                     _mm512_clmulepi64_epi128::<0x10>(a, b),
@@ -256,7 +263,10 @@ mod x86 {
                 let l = _mm512_xor_si512(lo, _mm512_bslli_epi128::<8>(mid));
                 let h = _mm512_xor_si512(hi, _mm512_bsrli_epi128::<8>(mid));
                 let c = _mm512_clmulepi64_epi128::<0x01>(h, k);
-                let (l, h) = (_mm512_xor_si512(l, _mm512_bslli_epi128::<8>(c)), _mm512_xor_si512(h, _mm512_bsrli_epi128::<8>(c)));
+                let (l, h) = (
+                    _mm512_xor_si512(l, _mm512_bslli_epi128::<8>(c)),
+                    _mm512_xor_si512(h, _mm512_bsrli_epi128::<8>(c)),
+                );
                 y[j] = _mm512_ternarylogic_epi64::<0x96>(l, _mm512_clmulepi64_epi128::<0x00>(h, k), xb);
             }
         }

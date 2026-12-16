@@ -4,7 +4,9 @@ use ripemd::{Digest, Ripemd160};
 use voleith::Relation;
 use voleith_gadgets::{Core, Ctx};
 use voleith_relations::bip32::{self, ChildKey, HardenedKey};
-use voleith_relations::{Bip32HardenedHop, Bip32Hop, Bip32MasterDigest, PubkeyHash160, PubkeySha256, Ripemd160Preimage};
+use voleith_relations::{
+    Bip32HardenedHop, Bip32Hop, Bip32MasterDigest, PubkeyHash160, PubkeySha256, Ripemd160Preimage,
+};
 
 use crate::pubkey::{hash160, sha256};
 
@@ -169,11 +171,17 @@ macro_rules! with_relation {
                 $e
             }
             Target::Bip32(b) | Target::Bip32Midstate(b) => {
-                let $r = Bip32Hop { key: ChildKey::from_bytes(&b), midstate: matches!($st.target, Target::Bip32Midstate(_)) };
+                let $r = Bip32Hop {
+                    key: ChildKey::from_bytes(&b),
+                    midstate: matches!($st.target, Target::Bip32Midstate(_)),
+                };
                 $e
             }
             Target::Bip32Hardened(b) | Target::Bip32HardenedMidstate(b) => {
-                let $r = Bip32HardenedHop { key: HardenedKey::from_bytes(&b), midstate: matches!($st.target, Target::Bip32HardenedMidstate(_)) };
+                let $r = Bip32HardenedHop {
+                    key: HardenedKey::from_bytes(&b),
+                    midstate: matches!($st.target, Target::Bip32HardenedMidstate(_)),
+                };
                 $e
             }
             Target::MasterDigest(master) => {

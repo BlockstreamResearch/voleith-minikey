@@ -1,15 +1,21 @@
 //! The relations on a derived key: the last hop of BIP32 with the parent's chain code, or the HMAC midstates, as the secret.
 
 use rayon::prelude::*;
-use voleith_pq_recovery::bip32::{ckd_priv, hardened_witness_of, hmac_sha512, master_digest, master_from_digest, public_key, witness_of, ChildKey, HardenedKey, HARDENED};
 use voleith_gadgets::{Core, Ctx};
+use voleith_pq_recovery::bip32::{
+    ChildKey, HARDENED, HardenedKey, ckd_priv, hardened_witness_of, hmac_sha512, master_digest, master_from_digest,
+    public_key, witness_of,
+};
 use voleith_pq_recovery::pubkey::hash160;
-use voleith_pq_recovery::{layout, prove, prove_bip32, prove_master, prove_with_witness, synthesize, verify, witness, Error, Kind, Params, Proof, Statement, Target};
+use voleith_pq_recovery::{
+    Error, Kind, Params, Proof, Statement, Target, layout, prove, prove_bip32, prove_master, prove_with_witness,
+    synthesize, verify, witness,
+};
 
 const RELATIONS: [Kind; 2] = [Kind::Bip32, Kind::Bip32Midstate];
 const ORDER: [u8; 32] = [
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
-    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xba, 0xae, 0xdc,
+    0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
 ];
 
 /// A parent key and its chain code.
@@ -40,7 +46,10 @@ fn circuit_matches_reference() {
             assert!(accepts(&p, relation, &chain, &key), "circuit rejects an honest derivation");
             assert!(!accepts(&p, relation, &wallet(seed + 100).1, &key), "another chain code accepted");
             assert!(!accepts(&p, relation, &chain, &ChildKey { index: index ^ 1, ..key }), "another index accepted");
-            assert!(!accepts(&p, relation, &chain, &ChildKey { index: index ^ HARDENED, ..key }), "the other kind of index accepted");
+            assert!(
+                !accepts(&p, relation, &chain, &ChildKey { index: index ^ HARDENED, ..key }),
+                "the other kind of index accepted"
+            );
             let mut other = key;
             other.child[31] ^= 1;
             assert!(!accepts(&p, relation, &chain, &other), "another child accepted");
@@ -83,7 +92,10 @@ fn honest_proofs_verify_and_are_bound() {
                 assert!(!verify(&p, &with(ChildKey { index: index + 1, ..key }), &pf), "accepted for another index");
                 assert!(!verify(&p, &with(ChildKey { index: index ^ HARDENED, ..key }), &pf));
                 let swapped = if relation == Kind::Bip32 { Kind::Bip32Midstate } else { Kind::Bip32 };
-                assert!(!verify(&p, &Statement { target: Target::bip32(swapped, &key), ..st }, &pf), "accepted for the other relation");
+                assert!(
+                    !verify(&p, &Statement { target: Target::bip32(swapped, &key), ..st }, &pf),
+                    "accepted for the other relation"
+                );
                 assert!(!verify(&p, &Statement { pk_len: 33, ..st }, &pf));
             }
         }
@@ -140,24 +152,40 @@ struct Check<'a> {
 }
 impl Core for Check<'_> {
     type P = (u8, bool);
-    fn deg(&self, p: &Self::P) -> usize { p.0 as usize }
-    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0.max(b.0), a.1 ^ b.1) }
-    fn not(&mut self, a: &Self::P) -> Self::P { (a.0, !a.1) }
-    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P { (a.0 + b.0, a.1 & b.1) }
+    fn deg(&self, p: &Self::P) -> usize {
+        p.0 as usize
+    }
+    fn xor(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        (a.0.max(b.0), a.1 ^ b.1)
+    }
+    fn not(&mut self, a: &Self::P) -> Self::P {
+        (a.0, !a.1)
+    }
+    fn mul(&mut self, a: &Self::P, b: &Self::P) -> Self::P {
+        (a.0 + b.0, a.1 & b.1)
+    }
     fn input(&mut self, _: bool) -> Self::P {
         self.next += 1;
         (1, self.w[self.next - 1])
     }
     fn commit(&mut self, a: &Self::P) -> Self::P {
         let n = self.input(false);
-        if n.1 != a.1 { self.violated += 1; }
+        if n.1 != a.1 {
+            self.violated += 1;
+        }
         n
     }
     fn assert_zero(&mut self, a: &Self::P) {
-        if a.1 { self.violated += 1; }
+        if a.1 {
+            self.violated += 1;
+        }
     }
-    fn fail(&mut self) { self.violated += 1; }
-    fn val(&self, a: &Self::P) -> bool { a.1 }
+    fn fail(&mut self) {
+        self.violated += 1;
+    }
+    fn val(&self, a: &Self::P) -> bool {
+        a.1
+    }
 }
 
 fn violations(p: &Params, w: &[bool], target: &Target) -> usize {
@@ -220,7 +248,13 @@ fn cheating_witness_is_rejected() {
 const HARDENED_RELATIONS: [Kind; 2] = [Kind::Bip32Hardened, Kind::Bip32HardenedMidstate];
 
 fn hardened_accepts(p: &Params, relation: Kind, parent: &[u8; 32], chain: &[u8; 32], key: &HardenedKey) -> bool {
-    witness(p, &hardened_witness_of(relation == Kind::Bip32HardenedMidstate, parent, chain), 0, &Target::bip32_hardened(relation, key)).2
+    witness(
+        p,
+        &hardened_witness_of(relation == Kind::Bip32HardenedMidstate, parent, chain),
+        0,
+        &Target::bip32_hardened(relation, key),
+    )
+    .2
 }
 
 /// The circuit accepts the parent and chain code that derived the key and nothing else. The seeds cover parents
@@ -241,7 +275,10 @@ fn hardened_circuit_matches_reference() {
                 assert!(!hardened_accepts(&p, relation, &parent, &chain2, &key), "another chain code accepted");
                 assert!(!hardened_accepts(&p, relation, &parent2, &chain, &key), "another parent accepted");
                 assert!(!hardened_accepts(&p, relation, &parent2, &chain2, &key), "another wallet accepted");
-                assert!(!hardened_accepts(&p, relation, &parent, &chain, &HardenedKey { index: index + 1, ..key }), "another index accepted");
+                assert!(
+                    !hardened_accepts(&p, relation, &parent, &chain, &HardenedKey { index: index + 1, ..key }),
+                    "another index accepted"
+                );
                 let mut other = key;
                 other.child[31] ^= 1;
                 assert!(!hardened_accepts(&p, relation, &parent, &chain, &other), "another child accepted");
@@ -255,7 +292,10 @@ fn hardened_circuit_matches_reference() {
 #[test]
 fn hardened_proofs_verify_and_are_bound() {
     let msg = [0x42u8; 32];
-    for (n, p) in [Params::FAST, Params { dmax: 6, ..Params::SMALL }, Params { crt: false, ..Params::FAST }].into_iter().enumerate() {
+    for (n, p) in [Params::FAST, Params { dmax: 6, ..Params::SMALL }, Params { crt: false, ..Params::FAST }]
+        .into_iter()
+        .enumerate()
+    {
         for relation in HARDENED_RELATIONS {
             let index = HARDENED + 5;
             let (parent, chain) = wallet(50 + n as u32);
@@ -274,12 +314,27 @@ fn hardened_proofs_verify_and_are_bound() {
             assert!(!verify(&p, &s, &pf), "accepted for another msg");
             let mut k = key;
             k.child[7] ^= 8;
-            assert!(!verify(&p, &Statement { target: Target::bip32_hardened(relation, &k), ..st }, &pf), "accepted for another child key");
-            assert!(!verify(&p, &Statement { target: Target::bip32_hardened(relation, &HardenedKey { index: index + 1, ..key }), ..st }, &pf));
-            let swapped = if relation == Kind::Bip32Hardened { Kind::Bip32HardenedMidstate } else { Kind::Bip32Hardened };
-            assert!(!verify(&p, &Statement { target: Target::bip32_hardened(swapped, &key), ..st }, &pf), "accepted for the other relation");
+            assert!(
+                !verify(&p, &Statement { target: Target::bip32_hardened(relation, &k), ..st }, &pf),
+                "accepted for another child key"
+            );
+            assert!(!verify(
+                &p,
+                &Statement { target: Target::bip32_hardened(relation, &HardenedKey { index: index + 1, ..key }), ..st },
+                &pf
+            ));
+            let swapped =
+                if relation == Kind::Bip32Hardened { Kind::Bip32HardenedMidstate } else { Kind::Bip32Hardened };
+            assert!(
+                !verify(&p, &Statement { target: Target::bip32_hardened(swapped, &key), ..st }, &pf),
+                "accepted for the other relation"
+            );
             // Statements that are not valid never verify: an index that is not hardened, a key out of range.
-            for bad in [HardenedKey { index: 5, ..key }, HardenedKey { child: [0; 32], ..key }, HardenedKey { child: ORDER, ..key }] {
+            for bad in [
+                HardenedKey { index: 5, ..key },
+                HardenedKey { child: [0; 32], ..key },
+                HardenedKey { child: ORDER, ..key },
+            ] {
                 let s = Statement { target: Target::bip32_hardened(relation, &bad), ..st };
                 assert!(!verify(&p, &s, &pf));
                 assert!(Proof::from_bytes(&p, &s, &pf.to_bytes()).is_none());
@@ -287,8 +342,14 @@ fn hardened_proofs_verify_and_are_bound() {
         }
     }
     let (parent, chain) = wallet(1);
-    assert_eq!(prove_bip32(&Params::FAST, Kind::Bip32Hardened, &parent, &chain, 7, &msg).unwrap_err(), Error::NotHardened);
-    assert_eq!(prove_bip32(&Params::FAST, Kind::Bip32Hardened, &[0; 32], &chain, HARDENED, &msg).unwrap_err(), Error::BadPrivateKey);
+    assert_eq!(
+        prove_bip32(&Params::FAST, Kind::Bip32Hardened, &parent, &chain, 7, &msg).unwrap_err(),
+        Error::NotHardened
+    );
+    assert_eq!(
+        prove_bip32(&Params::FAST, Kind::Bip32Hardened, &[0; 32], &chain, HARDENED, &msg).unwrap_err(),
+        Error::BadPrivateKey
+    );
 }
 
 /// Every committed bit of the hardened relations is constrained, and the verifier rejects a proof made from an
@@ -326,7 +387,10 @@ fn hardened_committed_bits_are_constrained() {
             [0, 255, 256, 511, 1024, 1280, 1536, 1537, l / 2, l - 1].into_par_iter().filter(|j| *j < l).for_each(|j| {
                 let mut bad = w.clone();
                 bad[j] ^= true;
-                assert!(!verify(&p, &st, &prove_with_witness(&p, 0, &target, &msg, bad)), "flipped bit {j} accepted ({relation:?})");
+                assert!(
+                    !verify(&p, &st, &prove_with_witness(&p, 0, &target, &msg, bad)),
+                    "flipped bit {j} accepted ({relation:?})"
+                );
             });
         }
     }

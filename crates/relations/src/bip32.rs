@@ -160,7 +160,8 @@ pub fn master_from_digest(d: &[u8; 64]) -> ([u8; 32], [u8; 32]) {
 /// The experiment on the master key: the outer compression of `HMAC-SHA512("Bitcoin seed", seed)`, from its
 /// constant chaining value and the secret inner digest `wit` (64 bytes), gives `master` as `I_L`.
 fn master_circuit<C: Core>(ctx: &mut Ctx<C>, wit: &[u8], master: &[u8; 32]) {
-    let il: Vec<Out<C::P, 64>> = master.chunks(8).map(|c| Out::Const(u64::from_be_bytes(c.try_into().unwrap()))).collect();
+    let il: Vec<Out<C::P, 64>> =
+        master.chunks(8).map(|c| Out::Const(u64::from_be_bytes(c.try_into().unwrap()))).collect();
     let outer: Vec<Word64<C::P>> = master_outer_state().iter().map(|v| ctx.wide_const(*v)).collect();
     let mut block: Vec<Bit<C::P>> = (0..512).map(|i| Bit::V(ctx.core.input(wit_bit(wit, i)))).collect();
     block.extend(sha512::const_bits(&sha512::padding(BLOCK + 64)));
@@ -263,7 +264,9 @@ fn key_states<C: Core>(ctx: &mut Ctx<C>, wit: &[u8], midstate: bool) -> [Vec<Wor
     if midstate {
         // Sixteen free words.
         std::array::from_fn(|half| {
-            (0..8).map(|j| std::array::from_fn(|i| Bit::V(ctx.core.input(wit_bit(wit, 512 * half + 64 * j + 63 - i))))).collect()
+            (0..8)
+                .map(|j| std::array::from_fn(|i| Bit::V(ctx.core.input(wit_bit(wit, 512 * half + 64 * j + 63 - i)))))
+                .collect()
         })
     } else {
         let iv: Vec<Word64<C::P>> = IV.iter().map(|v| ctx.wide_const(*v)).collect();
@@ -302,7 +305,8 @@ fn hardened_circuit<C: Core>(ctx: &mut Ctx<C>, wit: &[u8], key: &HardenedKey, mi
     let beta = Bit::V(ctx.core.input(borrow));
     // t + k + beta (2^256 - n) = child + beta 2^256
     let fold: BigUint = (BigUint::from(1u8) << 256usize) - &n;
-    let fold: Vec<Bit<C::P>> = (0..fold.bits()).map(|i| if fold.bit(i) { beta.clone() } else { Bit::C(false) }).collect();
+    let fold: Vec<Bit<C::P>> =
+        (0..fold.bits()).map(|i| if fold.bit(i) { beta.clone() } else { Bit::C(false) }).collect();
     let k_le: Vec<Bit<C::P>> = k.iter().rev().cloned().collect();
     let out: Vec<Bit<C::P>> = (0..256).map(|i| Bit::C(child.bit(i))).chain([beta]).collect();
     wide_sum(ctx, &[(0, t.as_slice()), (0, k_le.as_slice()), (0, fold.as_slice())], 0, &out);
@@ -453,7 +457,9 @@ mod tests {
         let chain = [7u8; 32];
         let data = [9u8; DATA_LEN];
         let ms = midstates(&chain);
-        let state = |b: &[u8]| -> [u64; 8] { std::array::from_fn(|j| u64::from_be_bytes(b[8 * j..8 * j + 8].try_into().unwrap())) };
+        let state = |b: &[u8]| -> [u64; 8] {
+            std::array::from_fn(|j| u64::from_be_bytes(b[8 * j..8 * j + 8].try_into().unwrap()))
+        };
         let finish = |mut st: [u64; 8], msg: &[u8]| -> Vec<u8> {
             let mut block = msg.to_vec();
             block.extend(sha512::padding(BLOCK + msg.len()));
