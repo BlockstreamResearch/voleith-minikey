@@ -1,0 +1,35 @@
+\section{How the prover works}\label{sec:prover}
+
+% Plan: the prover
+% \begin{enumerate}
+%   \item VOLE as a commitment: $q = u\Dlt + v$ as a MAC; committing a witness with $d = w - u$; the ``line'' figure.
+%   \item Checking constraints: \QS{} for degree 2, then degree $\dmax$ with one random coefficient per constraint. Worked example: one AND gate and one 32-bit addition.
+%   \item VOLE-in-the-head: commit, then reveal $\Dlt$; VOLE from a GGM tree; $\tau$ vectors; the three challenges. Figure: seeds $\to (u,v) \to q$.
+%   \item The \FAEST{} machinery we use: one tree, CRT masks (define the small fields $\F_{2^{k}} = \Ftwo[X]/(M(X))$, distinct irreducible $M$ of degree $k \le 8$, here), VOLEHash, grinding, $\Topen$, free-XOR labels.
+%   \item Hashes as statements: SHA-256, RIPEMD-160, SHA-512 as circuits; degree budget; carry-save adders; public outputs fixing the last rounds; committed-bit counts.
+%   \item Proof size and cost model: about $\tau$ bits per committed bit plus the opening.
+% \end{enumerate}
+\subsection{Parameters}\label{sec:prover:params}
+
+\Cref{tab:symbols} lists the parameters that recur in the rest of the paper. Their values for each setting are in \cref{app:params}.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+Symbol & Meaning \\
+\midrule
+$\secpar = 128$ & Security parameter; the challenge $\Dlt$ lives in $\F_{2^{128}}$. \\
+$\tau$ & Number of VOLE vectors (repetitions). Small $\tau$: smaller proofs, more leaves to expand. \\
+$k_i$, $N_i = 2^{k_i}$ & Challenge bits and leaves of vector $i$, with $\sum_i k_i = \secpar - \wgrind$. \\
+$\wgrind$ & Grinding bits: the top $\wgrind$ bits of $\Dlt$ must be zero. \\
+$\Topen$ & Maximum number of seeds an opening reveals. \\
+$\dmax$ & Degree budget of the constraints (10 by default; 6 and 2 for comparison). Soundness loses $\log_2 \dmax$ bits. \\
+$\ell$ & Number of committed witness bits. A proof costs about $\tau$ bits per committed bit, plus the opening. \\
+$\Dlt$ & The verifier's challenge, fixed by Fiat--Shamir after the prover has committed. \\
+$\txh$, $\ctx$ & Transaction digest and the context the proof is bound to. \\
+\bottomrule
+\end{tabularx}
+\caption{Parameters and symbols of the prover.}
+\label{tab:symbols}
+\end{table}

@@ -1,0 +1,260 @@
+\section{Notation and preliminaries}\label{sec:prelims}
+
+\subsection{General notation}\label{sec:prelims:notation}
+Let $\secpar$ be a security parameter. We write $x \getsr S$ for sampling $x$ uniformly from a finite set $S$, $y \gets \A(x)$ for running a probabilistic algorithm $\A$. A quantum adversary can run Grover's algorithm~\cite{grover96}, which finds a preimage of an $m$-bit target in about $2^{m/2}$ evaluations instead of $2^m$.
+
+\par $[n] \coloneqq \{0, \dots, n-1\}$. Bit strings live in $\{0,1\}^n$; $\|$ is concatenation and $\oplus$ is bitwise XOR. A $w$-bit \emph{word} is an element of $\{0,1\}^w$ (for instance, $w = 32$ for SHA-256 and RIPEMD-160 and $w = 64$ for SHA-512). On words, $a \addw b$ is addition modulo $2^w$, and $\ROTR^r$ and $\ROTL^r$ are rotations by $r$ bits.
+
+\paragraph{Binary fields.}
+The proof system used in this paper works in fields of characteristic two:
+\[
+  \Ftwo, \qquad \Flam = \F_{2^{128}} = \Ftwo[X]/(X^{128}+X^7+X^2+X+1).
+\]
+An element of $\F_{2^{128}}$ is the 128-bit string of its coefficients, so addition is XOR. We use three following properties:
+\begin{enumerate}
+  \item \emph{Subtraction is addition}: $-a = a$.
+  \item \emph{$\Ftwo \subset \Flam$.} A bit embeds as a field element, and $\Ftwo$-linear maps stay linear after the embedding.
+  \item \emph{Word addition is not linear over $\Ftwo$.} The carries of an addition modulo $2^{32}$ or $2^{64}$ are products of bits. This is the most expensive part of a hash circuit.
+\end{enumerate}
+
+\subsection{Hash and compression functions}\label{sec:prelims:hash}
+\paragraph{Merkle--Damg{\aa}rd.}
+SHA-256, SHA-512~\cite{fips180-4} and RIPEMD-160~\cite{ripemd160} all follow the Merkle--Damg{\aa}rd construction, so we describe them through a common interface: an initial value $\IV$, a compression function $\Fc$, and a padding. The message $m$ is padded to a whole number of blocks, $\bar m = m \| \pad(|m|)$ with $\pad$ a ``1'' bit, zeros, and the length $|m|$. Then $\bar m$ is split into blocks $B_1, \dots, B_t$ and fed through a \emph{compression function} $\Fc$ starting from a fixed initial value:
+\[
+  h_0 = \IV, \qquad h_i = \Fc(h_{i-1}, B_i), \qquad \Hash(m) = h_t .
+\]
+The intermediate values $h_i$ are chaining values. Padding is always implied in $\Hash(m)$; we write $\bar m$ only where the block structure matters.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Function & Word $w$ & Block & Chaining value & Rounds per block & Output \\
+\midrule
+SHA-256 & 32 bits & 512 bits & $8$ words, 256 bits & 64 & 256 bits \\
+SHA-512 & 64 bits & 1024 bits & $8$ words, 512 bits & 80 & 512 bits \\
+RIPEMD-160 & 32 bits & 512 bits & $5$ words, 160 bits & $2 \times 80$ steps & 160 bits \\
+\bottomrule
+\end{tabular}
+\label{tab:hashes}
+\end{table}
+
+We write $\Fc_{256}$, $\Fc_{512}$ and $\Fc_{160}$ for the three compression functions, and drop the index when it is clear.
+
+\paragraph{Davies--Meyer.}
+The SHA-2 compression functions are block ciphers in Davies--Meyer mode~\cite{brs02}. The rounds form a cipher $\Enc_B$ keyed by the message block, applied to the chaining value, and the input is added back word by word:
+\[
+  \Fc(h, B) = \Enc_B(h) \addw h .
+\]
+Knowing $B$ does not let one invert $\Fc$ by running the cipher backwards.
+
+\paragraph{Preimage games.}
+For a function $f$ and a distribution $D$ on its inputs, the preimage game is on the left of \cref{fig:preimage-games}: a secret $x$ is drawn from $D$, the adversary sees $y = f(x)$ and wins with any $x'$ such that $f(x') = y$. Its advantage $\Adv{pre}{f,D}(\A)$ is the probability that it wins.
+
+For a compression function there are two versions of the game. A preimage with a fixed chaining value $h$ is the game above for $f = \Fc(h, \cdot)$. In a \emph{free-start} preimage the adversary also can choose the chaining value (right of \cref{fig:preimage-games}).
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[t]{0.47\textwidth}
+\begin{game}{$\mathsf{Pre}_{f,D}(\A)$}
+$x \gets D$\\
+$y \coloneqq f(x)$\\
+$x' \gets \A(y)$\\
+\textbf{return} $f(x') = y$
+\end{game}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.47\textwidth}
+\begin{game}{$\mathsf{FsPre}_{\Fc,D}(\A)$}
+$(h, B) \gets D$\\
+$y \coloneqq \Fc(h, B)$\\
+$(h', B') \gets \A(y)$\\
+\textbf{return} $\Fc(h', B') = y$
+\end{game}
+\end{minipage}
+\caption{Preimage and free-start preimage games.}
+\label{fig:preimage-games}
+\end{figure}
+
+The free-start version gives the attacker more freedom, so its hardness is a weaker assumption. For SHA-512 the known attacks on either problem reach only reduced-round versions. When the target is only part of the output, such as a 256-bit half of a SHA-512 output, the generic cost depends on that part: $2^{256}$ classically, about $2^{128}$ with Grover. We write $[y]_L$ and $[y]_R$ for the left and right halves of a 512-bit value.
+
+\subsection{Bitcoin keys and BIP-32}\label{sec:prelims:bip32}
+secp256k1~\cite{sec2} is a curve of prime order $n \approx 2^{256}$ with generator $G$. A private key is $\sk \in [1, n)$ and its public key is $\pk = [\sk]G$. $\serP(\pk)$ is the 33-byte compressed serialisation ($\texttt{02}$ or $\texttt{03}$ followed by the $x$-coordinate) or the 65-byte uncompressed one ($\texttt{04}\|x\|y$). $\ser_{32}(i)$ and $\ser_{256}(k)$ are 4- and 32-byte big-endian encodings. A P2PKH or P2WPKH output script holds the 20-byte public-key hash $\pkh = \Hpkh(\serP(\pk))$; the address is its Base58Check or bech32 encoding. A Casascius $\mk$ is a short base58 string with $\sk = \SHA(\mk)$~\cite{wiki-minikey}.
+
+\paragraph{HMAC.}
+For a key $K$ of at most one block, zero-padded to the block size, HMAC~\cite{rfc2104} is
+\[
+  \mathsf{HMAC}(K, m) = \Hash\bigl((K \oplus \opad) \,\|\, \Hash((K \oplus \ipad) \,\|\, m)\bigr),
+\]
+with $\ipad$ and $\opad$ the bytes $\texttt{0x36}$ and $\texttt{0x5c}$ repeated. With SHA-512 and a one-block $m$ it takes four compressions. If $K$ is public, the two key-block compressions
+\[
+  C_\ipad = \Fc(\IV, K \oplus \ipad), \qquad C_\opad = \Fc(\IV, K \oplus \opad)
+\]
+are constants (\cref{fig:hmac}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  every node/.style={font=\footnotesize},
+  cf/.style={rectangle,draw,minimum width=9mm,minimum height=7mm},
+  key/.style={cf,fill=gray!20},
+  lbl/.style={inner sep=1pt},
+  >={Stealth[length=2mm]}]
+  % inner chain
+  \node[lbl] (iv1) at (0,0) {$\IV$};
+  \node[key] (f1) at (1.8,0) {$\Fc$};
+  \node[cf]  (f2) at (4.6,0) {$\Fc$};
+  \node[lbl] (u)  at (6.6,0) {$u$};
+  \node[lbl] (k1) at (1.8,1.1) {$K \oplus \ipad$};
+  \node[lbl] (m)  at (4.6,1.1) {$\bar m$};
+  \draw[->] (iv1) -- (f1);
+  \draw[->] (f1) -- node[above] {$C_\ipad$} (f2);
+  \draw[->] (f2) -- (u);
+  \draw[->] (k1) -- (f1);
+  \draw[->] (m) -- (f2);
+  % outer chain
+  \node[lbl] (iv2) at (0,-2.4) {$\IV$};
+  \node[key] (g1) at (1.8,-2.4) {$\Fc$};
+  \node[cf]  (g2) at (4.6,-2.4) {$\Fc$};
+  \node[lbl] (out) at (6.6,-2.4) {$\mathsf{HMAC}(K, m)$};
+  \node[lbl] (k2) at (1.8,-1.3) {$K \oplus \opad$};
+  \draw[->] (iv2) -- (g1);
+  \draw[->] (g1) -- node[above] {$C_\opad$} (g2);
+  \draw[->] (g2) -- (out);
+  \draw[->] (k2) -- (g1);
+  \draw[->] (u) |- (5.6,-1.3) -| node[pos=0.75,right] {$u \,\|\, \pad$} (g2);
+  % precomputable part
+  \begin{scope}[on background layer]
+    \node[draw=muted,dashed,rounded corners,fit=(k1)(g1),inner sep=3pt,
+          label={[muted]below:key only}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{HMAC. The shaded calls depend only on $K$; for a public $K$, such as \texttt{"Bitcoin seed"}, they are fixed midstates.}
+\label{fig:hmac}
+\end{figure}
+
+\paragraph{BIP-32.}
+An extended private key is a pair $(k, c)$ of a private key and a 256-bit \emph{chain code}~\cite{bip32}. The child with index $i$ is
+\[
+  I = \HMAC(c_\mathit{par}, \mathit{data}), \qquad k_i = k_\mathit{par} + [I]_L \bmod n, \qquad c_i = [I]_R,
+\]
+where $\mathit{data} = \texttt{00} \| \ser_{256}(k_\mathit{par}) \| \ser_{32}(i)$ for a \emph{hardened} index $i \ge 2^{31}$ and $\mathit{data} = \serP([k_\mathit{par}]G) \| \ser_{32}(i)$ otherwise. The master key comes from a seed $S$ of 16 to 64 bytes:
+\[
+  I = \HMAC(K, S), \quad K = \texttt{"Bitcoin seed"}, \qquad (k_0, c_0) = ([I]_L, [I]_R).
+\]
+A BIP-39 seed is 64 bytes, derived from a mnemonic of 12 to 24 words (128 to 256 bits of entropy) with 2048 iterations of PBKDF2-HMAC-SHA512~\cite{bip39}. An \emph{extended public key} (xpub) is the pair $([k]G, c)$. A derivation path names the levels below the master key; we call them \emph{master}, \emph{account}, \emph{chain} and \emph{address}.
+
+\subsection{Relations and proofs of knowledge}\label{sec:prelims:pok}
+A relation $\Rel$ is a set of pairs $(\stmt, \wit)$, where the \emph{statement} $\stmt$ is public and the \emph{witness} $\wit$ is secret, $|\wit|$ is polynomial in $|\stmt|$, and membership can be checked in polynomial time. Its language is $L_\Rel = \{\stmt : \exists \wit,\ (\stmt, \wit) \in \Rel\}$. We write relations as
+\[
+  \Rel = \bigl\{\, (\wit;\ \stmt) \;:\; \text{condition} \,\bigr\}.
+\]
+In most relations in this paper, a few compression functions applied to the witness and to public constants must hit a public target. For example, knowledge of a preimage of $y$ under a hash function $\Hash$ is $\{(x;\ y) : \Hash(x) = y\}$.
+
+\paragraph{Interactive proofs.}
+An interactive proof for $\Rel$ is a pair of algorithms, the \emph{prover} $\Prover$ and the \emph{verifier} $\Verifier$. The prover receives $(\stmt, \wit)$, and the verifier receives only $\stmt$. They interact: $\Prover$ sends $m_1$, $\Verifier$ replies with a challenge $\ch_1$, and so on, until $\Prover$ sends a final message $m_r$. The \emph{transcript} is $\tr = (m_1, \ch_1, \dots, \ch_{r-1}, m_r)$. The proof is \emph{public-coin} if each $\ch_i$ is uniform and independent of the messages so far, and the final decision is a deterministic function of $\stmt$ and $\tr$. Fiat--Shamir applies only to public-coin proofs.
+
+\paragraph{Properties.}
+We require three properties from the scheme.
+\begin{enumerate}
+  \item \textit{Completeness.} For every $(\stmt, \wit) \in \Rel$, the honest prover convinces the verifier with probability 1.
+  \item \textit{Knowledge soundness}~\cite{bellare-goldreich92}, with knowledge error $\varepsilon$. There is an extractor $\Ext$ such that, if some prover $\Prover^*$ makes $\Verifier(\stmt)$ accept with probability $\delta > \varepsilon$, then $\Ext$, given rewindable black-box access to $\Prover^*$, outputs a $\wit'$ with $(\stmt, \wit') \in \Rel$ in expected time polynomial in $1/(\delta - \varepsilon)$.
+  \item \textit{Honest-verifier zero knowledge (HVZK).} There is a simulator $\Sim$ that, on input $\stmt$ alone, outputs transcripts indistinguishable from those of the honest prover with the honest verifier.
+\end{enumerate}
+
+\paragraph{Parallel repetition.}
+Running $\tau$ independent copies of a public-coin proof in parallel, and accepting only if all accept, takes the soundness error from $\varepsilon$ to $\varepsilon^\tau$ in the interactive setting. If one repetition has a $k$-bit challenge and error about $2^{-k}$, then $\tau \approx \secpar / k$ repetitions bring it down to $2^{-\secpar}$.
+
+\subsection{Fiat--Shamir and TX binding}\label{sec:prelims:fs}
+
+\paragraph{Random oracles.}
+In the random oracle model (ROM)~\cite{bellare-rogaway93} a hash function is replaced by a uniformly random function that every party can only query. In the quantum random oracle model (QROM)~\cite{boneh-qrom} the adversary may query it in superposition. One hash function serves as several independent oracles through domain separation, a distinct prefix per use.
+
+\paragraph{Fiat--Shamir transform.}
+Fiat--Shamir~\cite{fiat-shamir} removes interaction from a public-coin proof: the prover computes each challenge itself by hashing everything sent so far, $\ch_i \coloneqq \Hash(\stmt, m_1, \dots, m_i)$, and the verifier recomputes the challenges. Our prover uses $\BLAKE$~\cite{blake3} as this hash. A cheating prover can retry each round's hash until it gets a good challenge, so a multi-round proof is analysed with round-by-round soundness~\cite{ccr-fiat-shamir}. The honest prover uses the same effect for \emph{grinding}: the honest prover spends about $2^{\wgrind}$ hash evaluations to make $\wgrind$ bits of the challenge zero, which buys $\wgrind$ bits of security and lets the rest of the proof be smaller.
+
+\paragraph{Binding to a transaction.}
+A rescue proof must be valid for one transaction only, or anyone could take it from the mempool and reply for another context. If the transaction digest $\txh$ is hashed into the transcript before the first challenge, the proof becomes a \emph{signature of knowledge}~\cite{chase-lysyanskaya06} on $\txh$: a proof for one digest gives unrelated challenges for any other, and is useless there. We write
+\[
+  \ctx = \Hash\bigl(\Hash(\level) \,\|\, \txh\bigr)
+\]
+for the context a proof is bound to, where $\level$ names the relation and, for HD wallets, the level of the tree it proves (master, account, chain or address). In the implementation the transcript absorbs, before any prover message, the relation's domain separator, the proof-system parameters, the public statement and $\txh$.
+
+\subsection{GGM trees and all-but-one vector commitments}\label{sec:prelims:avc}
+
+\paragraph{Pseudorandom generators.}
+A length-doubling $\PRG : \{0,1\}^\secpar \to \{0,1\}^{2\secpar}$ is secure if no efficient adversary distinguishes $\PRG(s)$, for $s \getsr \{0,1\}^\secpar$, from a uniform $2\secpar$-bit string. Our prover, like \FAEST{}~\cite{faest-v3}, instantiates its PRGs with $\AES$-128 in counter mode.
+
+\paragraph{GGM trees.}
+The GGM construction~\cite{ggm} expands one root seed $r$ into $N = 2^h$ pseudorandom leaves. Each node's seed $s$ is split as $(s_\mathrm{left}, s_\mathrm{right}) \coloneqq \PRG(s)$, down to depth $h$. The leaves $r_0, \dots, r_{N-1}$ are jointly pseudorandom.
+
+\paragraph{Puncturing.}
+The key property is cheap \emph{puncturing}. To reveal every leaf except
+leaf $j^*$, publish the $h$ seeds on the \emph{co-path} of $j^*$, that is,
+the sibling of every node on the path from the root to $j^*$
+(\cref{fig:ggm}). Each co-path seed regenerates its whole subtree, and the
+subtrees together cover every leaf except $j^*$. Meanwhile $r_{j^*}$ stays
+pseudorandom: every revealed seed was produced by a PRG call whose other
+output lies on the path to $j^*$. A hybrid argument over the $h$ levels
+makes this precise. Opening all but one of $N$ leaves thus costs only
+$h=\log_2 N$ seeds.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.82,
+  every node/.style={font=\footnotesize},
+  seed/.style={circle,draw,minimum size=6.5mm,inner sep=0pt},
+  onpath/.style={seed,dashed,fill=gray!15},
+  copath/.style={seed,very thick,draw=blue!60!black,fill=blue!15},
+  derived/.style={seed,draw=green!45!black},
+  hidden/.style={seed,very thick,draw=red!70!black,fill=red!12}]
+  \node[onpath] (r) at (0,0) {$r$};
+  \node[copath] (n0) at (-4,-1.2) {};
+  \node[onpath] (n1) at (4,-1.2) {};
+  \node[derived] (n00) at (-6,-2.4) {};
+  \node[derived] (n01) at (-2,-2.4) {};
+  \node[onpath] (n10) at (2,-2.4) {};
+  \node[copath] (n11) at (6,-2.4) {};
+  \node[derived] (l0) at (-7,-3.6) {$r_0$};
+  \node[derived] (l1) at (-5,-3.6) {$r_1$};
+  \node[derived] (l2) at (-3,-3.6) {$r_2$};
+  \node[derived] (l3) at (-1,-3.6) {$r_3$};
+  \node[copath] (l4) at (1,-3.6) {$r_4$};
+  \node[hidden] (l5) at (3,-3.6) {$r_5$};
+  \node[derived] (l6) at (5,-3.6) {$r_6$};
+  \node[derived] (l7) at (7,-3.6) {$r_7$};
+  \draw (r)--(n0) (n0)--(n00) (n0)--(n01) (n1)--(n11)
+        (n00)--(l0) (n00)--(l1) (n01)--(l2) (n01)--(l3)
+        (n11)--(l6) (n11)--(l7) (n10)--(l4);
+  \draw[very thick,red!70!black,dashed] (r)--(n1)--(n10)--(l5);
+  \node[below=1pt of l5] {$j^*$};
+  % legend
+  \node[copath,minimum size=3.5mm] at (-7.4,-5.1) {};
+  \node[anchor=west] at (-7.1,-5.1) {revealed (co-path)};
+  \node[derived,minimum size=3.5mm] at (-3.1,-5.1) {};
+  \node[anchor=west] at (-2.8,-5.1) {recomputed by verifier};
+  \node[onpath,minimum size=3.5mm] at (1.8,-5.1) {};
+  \node[anchor=west] at (2.1,-5.1) {secret};
+  \node[hidden,minimum size=3.5mm] at (3.9,-5.1) {};
+  \node[anchor=west] at (4.2,-5.1) {hidden leaf};
+\end{tikzpicture}
+\caption{A GGM tree with $N=8$ leaves punctured at $j^*=5$. Revealing the
+$h=3$ co-path seeds lets anyone recompute the seven other leaves, while
+$r_5$ remains pseudorandom.}
+\label{fig:ggm}
+\end{figure}
+
+\paragraph{All-but-one vector commitments.}
+Puncturing alone is not binding: a cheating prover could reveal co-path seeds inconsistent with any single tree. An all-but-one vector commitment fixes this by also committing to every leaf.
+
+\begin{definition}[All-but-one vector commitment, informal]\label{def:avc}
+An AVC for $N$ messages has three algorithms.
+\begin{itemize}
+  \item $\Commit()$ outputs a commitment $\com$ and opening information $\decom$ for messages $(m_i)_{i \in [N]}$. In the GGM instantiation, $m_i$ is expanded from leaf $r_i$ and $\com_i$ is a hash of $r_i$; the commitment is $\com = \Hash(\com_0 \| \cdots \| \com_{N-1})$.
+  \item $\Open(\decom, j^*)$ outputs $\decom_{j^*}$: the co-path seeds of $j^*$ and the leaf commitment $\com_{j^*}$.
+  \item $\Reconstruct(\com, \decom_{j^*}, j^*)$ recomputes the other leaves and checks the hash. It outputs $(m_i)_{i \ne j^*}$, or $\bot$ if the check fails.
+\end{itemize}
+It must be \emph{binding} (after $\com$ is sent, at most one message vector can be reconstructed for any $j^*$) and \emph{hiding} ($m_{j^*}$ looks random given $\decom_{j^*}$).
+\end{definition}
+
+\noindent
+Our prover follows \FAEST{} v2 and v3~\cite{faest-v2,faest-v3}: the leaves are expanded with $\AES$-128 in counter mode, the leaf commitments are $\BLAKE$ hashes, and the $\tau$ parallel repetitions each get a vector commitment. These share one tree whose leaves are interleaved over the vectors, so their co-paths share nodes. The number of revealed seeds is capped by grinding on the challenge, and a proof carries only the seeds its challenge needs.

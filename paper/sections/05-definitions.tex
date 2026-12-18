@@ -1,0 +1,16 @@
+\section{Definitions}\label{sec:defs}
+
+% Plan: definitions (syntax and security)
+% \begin{enumerate}
+%   \item \textbf{Syntax.} A rescue scheme for a relation family $\{\Rel_\level\}$ is $(\mathsf{Setup}, \mathsf{Prove}, \mathsf{Verify})$:
+%         $\mathsf{Setup}(1^\secpar) \to \mathsf{pp}$ (parameters $\tau, \wgrind, \Topen, \dmax$; no trusted setup);
+%         $\mathsf{Prove}(\mathsf{pp}, \level, \stmt, \wit, \txh) \to \pi$;
+%         $\mathsf{Verify}(\mathsf{pp}, \level, \stmt, \txh, \pi) \to \{0,1\}$, with $\ctx = \Hash(\Hash(\level)\|\txh)$.
+%         Completeness.
+%   \item \textbf{Node predicate.} What the node checks natively next to $\mathsf{Verify}$ (e.g.\ $[\sk]G$, $\RMD(d)$, $\mathit{child} = \mathit{parent} + I_L$), written as a predicate $\Phi(\stmt, \mathsf{utxo})$, so that a rescue is accepted iff $\Phi \wedge \mathsf{Verify}$.
+%   \item \textbf{Rescue soundness} (unforgeability): a game in which the adversary sees honest proofs for contexts of its choice (mempool) and wins with an accepting $(\stmt^*, \ctx^*, \pi^*)$ for a fresh context, satisfying $\Phi$ for the target output, without knowing a witness. Reduces to knowledge soundness (extractor) plus the hardness of $\Rel_\level$ (preimage, free-start preimage, minikey entropy). Classical and quantum (QROM) versions.
+%   \item \textbf{Binding / non-malleability}: a proof for $(\level, \txh)$ gives no advantage for any $(\level', \txh') \ne (\level, \txh)$; simulation-extractability as the formal notion.
+%   \item \textbf{Zero knowledge}: proofs are simulatable given the statement; caveat for the free-XOR labels (ZK relies on witness entropy).
+%   \item \textbf{Scope}: a proof at level $\level$ authorises exactly the outputs below it; anchoring condition for the one-compression HD relation.
+%   \item \textbf{Alignment with our scheme}: one theorem per relation stating the concrete bound (about $2^{-124.7}$ soundness plus the recovery cost of \cref{sec:security}), with proofs or proof sketches; what is not proven goes to \cref{sec:limits}.
+% \end{enumerate}
